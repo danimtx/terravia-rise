@@ -15,6 +15,7 @@ import '../../models/reservation_models.dart';
 import '../builder/widgets/xray_comparison_sheet.dart';
 import '../explore/catalog_controller.dart';
 import 'itinerary_controller.dart';
+import 'widgets/assistant_message_card.dart';
 import 'widgets/impact_summary_card.dart';
 import 'widgets/live_route_navigator_view.dart';
 import 'widgets/rating_modal_sheet.dart';
@@ -595,6 +596,20 @@ class _ActiveItineraryScreenState extends ConsumerState<ActiveItineraryScreen> {
                           onDismiss: () => ref
                               .read(itineraryProvider.notifier)
                               .dismissReplanAlert(),
+                        ),
+                      ],
+
+                      // Conversational route assistant note (warm or soft adjustment info)
+                      if (itinerary.localizedAssistantMessage(
+                            settings.language.code,
+                          )
+                          case final assistantMsg?) ...[
+                        const SizedBox(height: 12),
+                        AssistantMessageCard(
+                          message: assistantMsg,
+                          strings: strings,
+                          isAdjustment:
+                              itinerary.isAssistantAdjustmentNote(assistantMsg),
                         ),
                       ],
 

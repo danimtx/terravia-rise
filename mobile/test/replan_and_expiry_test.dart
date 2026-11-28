@@ -9,8 +9,10 @@ import 'package:terravia_mobile/core/network/street_routing_service.dart';
 import 'package:terravia_mobile/core/state/app_settings_controller.dart';
 import 'package:terravia_mobile/core/storage/local_cache_store.dart';
 import 'package:terravia_mobile/core/theme/terravia_theme.dart';
+import 'package:terravia_mobile/features/builder/widgets/xray_comparison_sheet.dart';
 import 'package:terravia_mobile/features/itinerary/active_itinerary_screen.dart';
 import 'package:terravia_mobile/features/itinerary/itinerary_controller.dart';
+import 'package:terravia_mobile/features/itinerary/widgets/assistant_message_card.dart';
 import 'package:terravia_mobile/features/itinerary/widgets/subgroup_rotation_card.dart';
 import 'package:terravia_mobile/models/catalog_models.dart';
 import 'package:terravia_mobile/models/itinerary_models.dart';
@@ -113,6 +115,13 @@ class _ReplanFakeApiClient extends TerraViaApiClient {
     }
     return _sampleItinerary();
   }
+
+  @override
+  Future<ItineraryResponse> generateBaselineRoute(RouteRequest request) async =>
+      _sampleItinerary(
+        assistantMessageEs: 'Ruta base determinista armada sin IA.',
+        assistantMessageEn: 'Deterministic baseline route built without AI.',
+      );
 }
 
 const _placeOldId = '11111111-1111-1111-1111-111111111111';
@@ -180,6 +189,9 @@ ItineraryResponse _sampleItinerary({
   int replanCount = 0,
   String? lastReplanBannerEs,
   String? lastReplanBannerEn,
+  String? assistantMessageEs,
+  String? assistantMessageEn,
+  List<String> warnings = const [],
 }) =>
     ItineraryResponse(
       itineraryId: _itineraryId,
@@ -222,6 +234,8 @@ ItineraryResponse _sampleItinerary({
       ],
       summaryEs: 'Ruta enoturística.',
       summaryEn: 'Wine route.',
+      assistantMessageEs: assistantMessageEs,
+      assistantMessageEn: assistantMessageEn,
       metrics: const RouteMetricsDto(
         totalLatencyMs: 500,
         llmLatencyMs: 300,
@@ -232,7 +246,7 @@ ItineraryResponse _sampleItinerary({
         candidatesConsidered: 6,
         validationRepairs: 0,
       ),
-      warnings: const [],
+      warnings: warnings,
     );
 
 CatalogResponse _sampleCatalog() => const CatalogResponse(
@@ -792,6 +806,123 @@ void main() {
       // Friendly SnackBar shown without crashing the screen
       expect(
         find.textContaining('No se encontró un reemplazo automático'),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  });
+
+  group('Route assistant conversational message (assistantMessageEs/En)', () {
+    test('serializes, deserializes, and falls back safely for legacy cached JSON', () {
+      final full = _sampleItinerary(
+        assistantMessageEs:
+            'Lo siento, no encontramos un mirador disponible al paso, pero armamos esta ruta verificada.',
+        assistantMessageEn:
+            "Sorry, we couldn't find an available viewpoint along the route, so we planned this verified route.",
+      );
+      final roundTrip = ItineraryResponse.fromJson(full.toJson());
+      expect(roundTrip.assistantMessageEs, full.assistantMessageEs);
+      expect(roundTrip.assistantMessageEn, full.assistantMessageEn);
+      expect(roundTrip.localizedAssistantMessage('es'), full.assistantMessageEs);
+      expect(roundTrip.localizedAssistantMessage('en'), full.assistantMessageEn);
+      expect(
+        roundTrip.isAssistantAdjustmentNote(roundTrip.assistantMessageEs!),
+        isTrue,
+      );
+
+      // Legacy cached JSON without assistantMessage fields
+      final legacyJson = Map<String, dynamic>.from(full.toJson())
+        ..remove('assistantMessageEs')
+        ..remove('assistantMessageEn');
+      final legacy = ItineraryResponse.fromJson(legacyJson);
+      expect(legacy.assistantMessageEs, isNull);
+      expect(legacy.assistantMessageEn, isNull);
+      expect(legacy.localizedAssistantMessage('es'), isNull);
+      expect(legacy.localizedAssistantMessage('en'), isNull);
+
+      // Cross-language fallback when only one language is populated
+      final esOnly = _sampleItinerary(assistantMessageEs: 'Solo en español.');
+      expect(esOnly.localizedAssistantMessage('en'), 'Solo en español.');
+      expect(esOnly.isAssistantAdjustmentNote('Solo en español.'), isFalse);
+    });
+
+    testWidgets('ActiveItineraryScreen renders AssistantMessageCard alongside summaryEs', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final cache = LocalCacheStore(prefs);
+      const msgEs =
+          'Lo siento, no encontramos un mirador disponible al paso en este horario y presupuesto, pero te armamos esta ruta verificada con Viñedo Don Benigno.';
+      await cache.saveActiveItinerary(
+        _sampleItinerary(
+          assistantMessageEs: msgEs,
+          assistantMessageEn: 'Sorry, fallback English note.',
+        ),
+      );
+
+      final api = _ReplanFakeApiClient();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            localCacheStoreProvider.overrideWithValue(cache),
+            terraViaApiClientProvider.overrideWithValue(api),
+            streetRoutingServiceProvider.overrideWithValue(_FakeStreetRouting()),
+          ],
+          child: MaterialApp(
+            theme: TerraViaTheme.buildTheme(),
+            home: const ActiveItineraryScreen(),
+          ),
+        ),
+      );
+
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.byType(AssistantMessageCard), findsOneWidget);
+      expect(find.text('Ajuste de ruta · Asistente TerraVia'), findsOneWidget);
+      expect(find.text(msgEs), findsOneWidget);
+      // summaryEs is preserved alongside the conversational note
+      expect(find.text('Ruta enoturística.'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('XRayComparisonSheet displays compact AssistantMessageCard for AI and Baseline', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final cache = LocalCacheStore(prefs);
+      await cache.saveActiveItinerary(
+        _sampleItinerary(
+          assistantMessageEs: 'Armamos tu ruta familiar con bodegas artesanales.',
+          assistantMessageEn: 'We planned your family route with artisanal wineries.',
+        ),
+      );
+
+      final api = _ReplanFakeApiClient();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            localCacheStoreProvider.overrideWithValue(cache),
+            terraViaApiClientProvider.overrideWithValue(api),
+          ],
+          child: MaterialApp(
+            theme: TerraViaTheme.buildTheme(),
+            home: const Scaffold(body: XRayComparisonSheet()),
+          ),
+        ),
+      );
+
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(
+        find.text('Armamos tu ruta familiar con bodegas artesanales.'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Ruta base determinista armada sin IA.'),
         findsOneWidget,
       );
 

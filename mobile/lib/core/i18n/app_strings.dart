@@ -303,6 +303,8 @@ final class AppStrings {
       );
 
   String get replanBannerTitle => pick('Contingencia resuelta automáticamente', 'Contingency resolved automatically');
+  String get assistantNoteTitle => pick('Nota del asistente TerraVia', 'TerraVia assistant note');
+  String get assistantAdjustmentTitle => pick('Ajuste de ruta · Asistente TerraVia', 'Route note · TerraVia assistant');
   String get notifyNewHostCta => pick('Enviar aviso al nuevo establecimiento', 'Notify new establishment');
   String get notifyingNewHost => pick('Enviando solicitud...', 'Sending request...');
   String get swapStopCta => pick('Cambiar parada', 'Swap stop');
