@@ -84,34 +84,68 @@ class ItineraryState {
   bool get hasPendingReservations =>
       activeStopReservations.any((r) => r.status == 'pending');
 
-  bool get allConfirmed =>
-      activeStopReservations.isNotEmpty &&
-      activeStopReservations.every((r) => r.status == 'confirmed') &&
-      replanAlert?.replacementStop == null;
+  bool get allConfirmed {
+    final active = itinerary;
+    if (active == null || active.stops.isEmpty) {
+      return activeStopReservations.isNotEmpty &&
+          activeStopReservations.every((r) => r.status == 'confirmed') &&
+          replanAlert?.replacementStop == null;
+    }
+    return active.stops.every(
+          (s) => reservationForStop(s)?.status == 'confirmed',
+        ) &&
+        replanAlert?.replacementStop == null;
+  }
+
+  ItineraryReservationSummaryDto _autoConfirmedViewpoint(ItineraryStopDto stop) =>
+      ItineraryReservationSummaryDto(
+        reservationId: 'auto-viewpoint-${stop.placeId}',
+        stopOrder: stop.order,
+        placeId: stop.placeId,
+        subgroupLabel: stop.subgroupLabel,
+        partySize: stop.assignedPartySize,
+        arrivalTime: stop.arrivalTime,
+        departureTime: stop.departureTime,
+        status: 'confirmed',
+        updatedAt: '',
+      );
 
   /// Matches the most recent reservation (`updatedAt` desc) for a stop by
   /// `(placeId, subgroupLabel)`, then `(stopOrder, placeId)`, then `placeId`.
   /// Returns `null` if the newest match is `cancelled` so stale cancelled rows
   /// are never displayed as active.
+  /// Viewpoints (`stop.isAutoConfirmedStop`) are always confirmed directly.
   ItineraryReservationSummaryDto? reservationForStop(ItineraryStopDto stop) {
     final ordered = _reservationsByRecency;
     for (final r in ordered) {
       if (r.placeId == stop.placeId &&
           (r.subgroupLabel ?? '') == (stop.subgroupLabel ?? '')) {
-        return r.status == 'cancelled' ? null : r;
+        if (r.status == 'cancelled') {
+          return stop.isAutoConfirmedStop ? _autoConfirmedViewpoint(stop) : null;
+        }
+        return r;
       }
     }
     for (final r in ordered) {
       if (r.stopOrder != null &&
           r.stopOrder == stop.order &&
           r.placeId == stop.placeId) {
-        return r.status == 'cancelled' ? null : r;
+        if (r.status == 'cancelled') {
+          return stop.isAutoConfirmedStop ? _autoConfirmedViewpoint(stop) : null;
+        }
+        return r;
       }
     }
     for (final r in ordered) {
       if (r.placeId == stop.placeId) {
-        return r.status == 'cancelled' ? null : r;
+        if (r.status == 'cancelled') {
+          return stop.isAutoConfirmedStop ? _autoConfirmedViewpoint(stop) : null;
+        }
+        return r;
       }
+    }
+    if (stop.isAutoConfirmedStop) {
+      return _autoConfirmedViewpoint(stop);
     }
     return null;
   }
@@ -972,7 +1006,7 @@ class ItineraryController extends Notifier<ItineraryState> {
   }
 
   static String _formatMinutes(int totalMinutes) {
-    final clamped = totalMinutes.clamp(6 * 60, 23 * 60 + 30);
+    final clamped = totalMinutes.clamp(8 * 60, 20 * 60);
     final h = (clamped ~/ 60).toString().padLeft(2, '0');
     final m = (clamped % 60).toString().padLeft(2, '0');
     return '$h:$m';

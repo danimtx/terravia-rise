@@ -50,6 +50,20 @@ final class AppStrings {
   String get expressRoutePill => pick('2.5 h', '2.5 h');
   String get flashDealsTitle => pick('Ofertas por tiempo limitado', 'Limited-time farm offers');
   String get todayOnFarm => pick('Hoy en la finca', 'Today on the farm');
+  String get freeLabel => pick('Gratis', 'Free');
+  String formatDailySpecialBanner({
+    required String specialText,
+    String? priceLabel,
+    String? availableUntil,
+  }) {
+    final parts = <String>[
+      pick('Especial hoy: $specialText', "Today's special: $specialText"),
+      if (priceLabel != null && priceLabel.isNotEmpty) priceLabel,
+      if (availableUntil != null && availableUntil.isNotEmpty)
+        availableUntilLabel(availableUntil),
+    ];
+    return parts.join(' · ');
+  }
   String get recommendedTitle => pick('Dónde va la gente', 'Where travelers go');
   String get recommendedSubtitle => pick(
         'Bodegas artesanales y comida casera verificadas',
@@ -190,12 +204,12 @@ final class AppStrings {
   String get tomorrowLabel => pick('Mañana', 'Tomorrow');
   String get pickDateLabel => pick('Otra fecha', 'Pick date');
   String get todayMinTimeNotice => pick(
-        'Para hoy solo se muestran horarios disponibles desde la hora actual.',
-        'For today, only start times from the current time onward are available.',
+        'Para hoy solo se muestran horarios desde la hora actual hasta las 8:00 PM.',
+        'For today, only available times from now until 8:00 PM are shown.',
       );
   String get tooLateTodayNotice => pick(
-        'Ya es muy tarde para iniciar hoy; se seleccionó mañana automáticamente.',
-        'It is too late to start today; tomorrow was automatically selected.',
+        'El horario máximo de recorrido es 8:00 PM; se programó para mañana automáticamente.',
+        'Routes run until 8:00 PM max; tomorrow was automatically selected.',
       );
   String get groupProfileLabel => pick('Cantidad de personas (máx. 15)', 'Group size (max 15)');
   String peopleCountLabel(int n) => pick('$n ${n == 1 ? 'persona' : 'personas'}', '$n ${n == 1 ? 'guest' : 'guests'}');
@@ -228,9 +242,10 @@ final class AppStrings {
         '$confirmed of $total venues confirmed',
       );
   String pendingConfirmSummary(int pending) => pick(
-        'Faltan $pending por confirmar',
-        '$pending still awaiting confirmation',
+        '$pending ${pending == 1 ? 'pendiente' : 'pendientes'} a confirmación',
+        '$pending pending confirmation',
       );
+  String get openLiveGuideCta => pick('Ir a Guía en Vivo', 'Open Live Guide');
   String get navFollowingStreets => pick('Ruta por calles', 'Street route');
   String get navCalculatingStreets => pick('Trazando ruta por calles...', 'Tracing street route...');
   String get navNextDestination => pick('Próxima parada', 'Next stop');
@@ -261,14 +276,14 @@ final class AppStrings {
       );
   String get goToBuilderCta => pick('Ir a Armar Ruta', 'Go to Route Builder');
   String get xrayButtonLabel => pick('Rayos X: IA vs. Sin IA', 'X-Ray: AI vs. Baseline');
-  String get confirmAllPrefix => pick('Confirmar todo el recorrido', 'Confirm entire route');
+  String get confirmAllPrefix => pick('Avisar de mi recorrido', 'Notify hosts of my route');
   String confirmAllCta(int count) => pick(
-        'Confirmar todo el recorrido ($count ${count == 1 ? 'establecimiento' : 'establecimientos'})',
-        'Confirm entire route ($count ${count == 1 ? 'venue' : 'venues'})',
+        'Avisar de mi recorrido ($count ${count == 1 ? 'lugar' : 'lugares'})',
+        'Notify hosts of my route ($count ${count == 1 ? 'place' : 'places'})',
       );
-  String get confirmingAll => pick('Enviando solicitudes en paralelo...', 'Sending parallel requests...');
+  String get confirmingAll => pick('Enviando aviso a los anfitriones...', 'Notifying hosts...');
   String get allConfirmedBanner => pick('Todo el recorrido confirmado', 'Entire route confirmed');
-  String get confirmSavedBanner => pick('Recorrido confirmado y guardado', 'Route confirmed and saved');
+  String get confirmSavedBanner => pick('¡Aviso enviado! Recorrido guardado', 'Hosts notified! Route saved');
   String get liveTrafficLight => pick('Semáforo en vivo', 'Live traffic light');
   String get totalBudget => pick('Total', 'Total');
   String get transportCost => pick('Transporte', 'Transport');
@@ -298,11 +313,12 @@ final class AppStrings {
 
   String get statusPending => pick('Esperando respuesta del anfitrión', 'Waiting for host response');
   String get statusConfirmed => pick('Confirmado por el anfitrión', 'Confirmed by host');
+  String get statusConfirmedDirect => pick('Confirmado · Acceso libre', 'Confirmed · Open access');
   String get statusRejected => pick('Sin cupo — Reorganizado', 'No availability — Reorganized');
   String get statusRejectedManual => pick('Sin cupo — Cambia esta parada', 'No availability — Swap this stop');
   String get statusExpired => pick('Sin respuesta (expirada)', 'No response (expired)');
   String get statusCancelled => pick('Parada reemplazada', 'Stop replaced');
-  String get statusUnbooked => pick('Listo para confirmar', 'Ready to confirm');
+  String get statusUnbooked => pick('Pendiente a confirmación', 'Pending confirmation');
   String get stopSyncedAfterReplan => pick(
         'El recorrido ya se actualizó automáticamente con la última parada.',
         'The itinerary was automatically synced with the latest stop.',

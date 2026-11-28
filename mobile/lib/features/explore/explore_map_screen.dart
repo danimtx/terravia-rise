@@ -923,7 +923,9 @@ class _FlashDealCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     Text(
-                      CentavosFormatter.formatBs(effectivePrice),
+                      effectivePrice == 0
+                          ? strings.freeLabel
+                          : CentavosFormatter.formatBs(effectivePrice),
                       style: const TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w800,
@@ -967,7 +969,9 @@ class _FlashDealCard extends StatelessWidget {
                     : (update.availableUntil != null
                         ? strings.flashAvailableWindow(
                             update.availableUntil!,
-                            CentavosFormatter.formatBs(effectivePrice),
+                            effectivePrice == 0
+                                ? strings.freeLabel
+                                : CentavosFormatter.formatBs(effectivePrice),
                             hasDiscount
                                 ? CentavosFormatter.formatBs(
                                     place.pricePerPersonCentavos,
@@ -1022,6 +1026,9 @@ class _PlaceDiscoveryCard extends StatelessWidget {
     final hasFlash = dailyUpdate != null &&
         dailyUpdate!.isOpenToday &&
         (dailyUpdate!.hasSpecialText || dailyUpdate!.isFlashOffer);
+    final specialText = hasFlash
+        ? strings.pickNullable(dailyUpdate!.specialEs, dailyUpdate!.specialEn)
+        : null;
     final effectivePrice =
         (hasFlash && dailyUpdate!.priceCentavos != null)
             ? dailyUpdate!.priceCentavos!
@@ -1081,6 +1088,42 @@ class _PlaceDiscoveryCard extends StatelessWidget {
                         color: TerraViaColors.inkSecondary,
                       ),
                     ),
+                    if (specialText != null && specialText.trim().isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: TerraViaColors.flashBgStart,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.local_fire_department_rounded,
+                              size: 13,
+                              color: TerraViaColors.flashText,
+                            ),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                specialText,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: TerraViaColors.flashText,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 5),
                     Row(
                       children: [
@@ -1164,7 +1207,9 @@ class _PlaceDiscoveryCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Text(
-                    CentavosFormatter.formatBs(effectivePrice),
+                    effectivePrice == 0
+                        ? strings.freeLabel
+                        : CentavosFormatter.formatBs(effectivePrice),
                     style: const TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w700,

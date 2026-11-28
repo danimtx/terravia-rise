@@ -354,8 +354,8 @@ void main() {
         findsOneWidget,
       );
 
-      // 6. Confirm itinerary -> confirmed stop exposes "Calificar visita" -> submits 5 stars -> updates catalog rating in memory
-      await tester.tap(find.textContaining('Confirmar todo el recorrido'));
+      // 6. Notify hosts -> confirmed stop exposes "Calificar visita" -> submits 5 stars -> updates catalog rating in memory
+      await tester.tap(find.textContaining('Avisar de mi recorrido'));
       await tester.pumpAndSettle();
 
       await tester.drag(

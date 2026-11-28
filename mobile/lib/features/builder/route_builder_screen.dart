@@ -9,15 +9,15 @@ import '../../core/widgets/terravia_top_controls.dart';
 import '../../models/itinerary_models.dart';
 import '../itinerary/itinerary_controller.dart';
 
-/// Pure scheduling helper for date-aware start/end time slots.
+/// Pure scheduling helper for date-aware start/end time slots (08:00 to 20:00).
 /// Exposed for unit testing and reuse.
 abstract final class RouteScheduleHelper {
-  static const int minStartMinutes = 8 * 60; // 08:00
-  static const int maxStartMinutes = 20 * 60; // 20:00
-  static const int maxEndMinutes = 23 * 60 + 30; // 23:30
+  static const int minStartMinutes = 8 * 60; // 08:00 (8:00 AM)
+  static const int maxStartMinutes = 18 * 60; // 18:00 (6:00 PM, leaves 2h min)
+  static const int maxEndMinutes = 20 * 60; // 20:00 (8:00 PM max)
   static const int minWindowMinutes = 120; // 2 hours
 
-  /// All 30-minute candidate start times from 08:00 to 20:00.
+  /// All 30-minute candidate start times from 08:00 to 18:00 (so end <= 20:00).
   static List<String> availableStartTimes({
     required DateTime selectedDate,
     required DateTime now,
@@ -42,7 +42,7 @@ abstract final class RouteScheduleHelper {
     return result;
   }
 
-  /// Valid end times strictly >= startTime + 120 min up to 23:30.
+  /// Valid end times strictly >= startTime + 120 min up to 20:00 (8:00 PM).
   static List<String> availableEndTimes(String startHhMm) {
     final startMin = parseMinutes(startHhMm);
     final firstEnd = startMin + minWindowMinutes;
@@ -51,6 +51,25 @@ abstract final class RouteScheduleHelper {
       result.add(formatMinutes(m));
     }
     return result;
+  }
+
+  /// Formats `HH:mm` into clear 12-hour display (e.g. `20:00` -> `8:00 PM`).
+  static String formatDisplayTime(String hhmm) {
+    final total = parseMinutes(hhmm);
+    final hour24 = total ~/ 60;
+    final min = (total % 60).toString().padLeft(2, '0');
+    final suffix = hour24 >= 12 ? 'PM' : 'AM';
+    final hour12 = hour24 == 0 ? 12 : (hour24 > 12 ? hour24 - 12 : hour24);
+    return '$hour12:$min $suffix';
+  }
+
+  /// Formats elapsed trip window between `startHhMm` and `endHhMm` (e.g. `5h 30m`).
+  static String formatWindowDuration(String startHhMm, String endHhMm) {
+    final diff = (parseMinutes(endHhMm) - parseMinutes(startHhMm)).clamp(0, 24 * 60);
+    final hours = diff ~/ 60;
+    final mins = diff % 60;
+    if (mins == 0) return '${hours}h';
+    return '${hours}h ${mins}m';
   }
 
   /// Maps all 9 separate Bolivian UI departments to the deployed backend enum safely.
@@ -80,7 +99,7 @@ abstract final class RouteScheduleHelper {
   }
 
   static String formatMinutes(int totalMinutes) {
-    final clamped = totalMinutes.clamp(0, 23 * 60 + 59);
+    final clamped = totalMinutes.clamp(0, maxEndMinutes);
     final h = (clamped ~/ 60).toString().padLeft(2, '0');
     final m = (clamped % 60).toString().padLeft(2, '0');
     return '$h:$m';
@@ -657,9 +676,23 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        strings.scheduleLabel,
-                        style: Theme.of(context).textTheme.titleMedium,
+                      Row(
+                        children: [
+                          Text(
+                            strings.scheduleLabel,
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          const Spacer(),
+                          SoftPillBadge(
+                            label: RouteScheduleHelper.formatWindowDuration(
+                              effectiveStart,
+                              effectiveEnd,
+                            ),
+                            backgroundColor: TerraViaColors.surfaceSubtle,
+                            textColor: TerraViaColors.inkPrimary,
+                            icon: Icons.schedule_rounded,
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 10),
 
@@ -709,19 +742,25 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
                       ],
                       const SizedBox(height: 12),
 
-                      // Dynamic Start & End Time dropdowns
+                      // Dynamic Start & End Time dropdowns (up to 8:00 PM max)
                       Row(
                         children: [
                           Expanded(
                             child: DropdownButtonFormField<String>(
                               key: ValueKey('start_${effectiveStart}_${startOptions.length}'),
                               initialValue: effectiveStart,
+                              menuMaxHeight: 280,
                               decoration: InputDecoration(
                                 labelText: strings.startLabel,
                               ),
                               items: [
                                 for (final t in startOptions)
-                                  DropdownMenuItem(value: t, child: Text(t)),
+                                  DropdownMenuItem(
+                                    value: t,
+                                    child: Text(
+                                      RouteScheduleHelper.formatDisplayTime(t),
+                                    ),
+                                  ),
                               ],
                               onChanged: (val) {
                                 if (val != null) {
@@ -744,12 +783,18 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
                             child: DropdownButtonFormField<String>(
                               key: ValueKey('end_${effectiveEnd}_${endOptions.length}'),
                               initialValue: effectiveEnd,
+                              menuMaxHeight: 280,
                               decoration: InputDecoration(
                                 labelText: strings.endLabel,
                               ),
                               items: [
                                 for (final t in endOptions)
-                                  DropdownMenuItem(value: t, child: Text(t)),
+                                  DropdownMenuItem(
+                                    value: t,
+                                    child: Text(
+                                      RouteScheduleHelper.formatDisplayTime(t),
+                                    ),
+                                  ),
                               ],
                               onChanged: (val) {
                                 if (val != null) {

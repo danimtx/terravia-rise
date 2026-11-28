@@ -111,7 +111,9 @@ class PlaceDetailSheet extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     Text(
-                      CentavosFormatter.formatBs(effectivePrice),
+                      effectivePrice == 0
+                          ? strings.freeLabel
+                          : CentavosFormatter.formatBs(effectivePrice),
                       style: const TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.w700,

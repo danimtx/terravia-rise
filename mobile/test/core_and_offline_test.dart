@@ -32,10 +32,19 @@ void main() {
 
       final ends = RouteScheduleHelper.availableEndTimes('15:30');
       expect(ends.first, '17:30');
-      expect(ends.last, '23:30');
+      expect(ends.last, '20:00');
+      expect(RouteScheduleHelper.formatDisplayTime('20:00'), '8:00 PM');
+      expect(RouteScheduleHelper.formatDisplayTime('08:00'), '8:00 AM');
+      expect(
+        RouteScheduleHelper.availableStartTimes(
+          selectedDate: today,
+          now: DateTime(2026, 11, 28, 18, 10),
+        ),
+        isEmpty,
+      );
     });
 
-    test('allows full morning schedule for tomorrow', () {
+    test('allows full morning schedule for tomorrow up to 18:00 start / 20:00 end', () {
       final now = DateTime(2026, 11, 28, 15, 10);
       final tomorrow = DateTime(2026, 11, 29);
       final starts = RouteScheduleHelper.availableStartTimes(
@@ -43,6 +52,7 @@ void main() {
         now: now,
       );
       expect(starts.first, '08:00');
+      expect(starts.last, '18:00');
       expect(starts.contains('10:00'), isTrue);
     });
 
