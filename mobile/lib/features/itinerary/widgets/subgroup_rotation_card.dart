@@ -22,6 +22,7 @@ class SubgroupRotationCard extends StatelessWidget {
     required this.ratedReservationIds,
     required this.onSwapStop,
     required this.onRateStop,
+    this.fallbackDeadline,
   });
 
   final ItineraryStopDto stopA;
@@ -36,6 +37,7 @@ class SubgroupRotationCard extends StatelessWidget {
   final void Function(ItineraryStopDto stop) onSwapStop;
   final void Function(ItineraryStopDto stop, ItineraryReservationSummaryDto res)
       onRateStop;
+  final DateTime? fallbackDeadline;
 
   @override
   Widget build(BuildContext context) {
@@ -106,6 +108,7 @@ class SubgroupRotationCard extends StatelessWidget {
                 accentBg: TerraViaColors.infoBg,
                 stop: stopA,
                 reservation: reservationA,
+                fallbackDeadline: fallbackDeadline,
                 isRated: reservationA != null &&
                     ratedReservationIds.contains(reservationA!.reservationId),
                 isSwapping: swappingPlaceId == stopA.placeId,
@@ -122,6 +125,7 @@ class SubgroupRotationCard extends StatelessWidget {
                 accentBg: TerraViaColors.flashBgStart,
                 stop: stopB,
                 reservation: reservationB,
+                fallbackDeadline: fallbackDeadline,
                 isRated: reservationB != null &&
                     ratedReservationIds.contains(reservationB!.reservationId),
                 isSwapping: swappingPlaceId == stopB.placeId,
@@ -165,6 +169,7 @@ class _SubgroupUnitCard extends StatelessWidget {
     required this.accentBg,
     required this.stop,
     required this.reservation,
+    required this.fallbackDeadline,
     required this.isRated,
     required this.isSwapping,
     required this.isOffline,
@@ -178,6 +183,7 @@ class _SubgroupUnitCard extends StatelessWidget {
   final Color accentBg;
   final ItineraryStopDto stop;
   final ItineraryReservationSummaryDto? reservation;
+  final DateTime? fallbackDeadline;
   final bool isRated;
   final bool isSwapping;
   final bool isOffline;
@@ -253,6 +259,7 @@ class _SubgroupUnitCard extends StatelessWidget {
           ReservationStatusPill(
             reservation: reservation,
             strings: strings,
+            fallbackDeadline: fallbackDeadline,
           ),
           if (isExpired) ...[
             const SizedBox(height: 6),
@@ -280,7 +287,9 @@ class _SubgroupUnitCard extends StatelessWidget {
                 highlighted: emphasizeSwap,
                 onTap: onSwap,
               ),
-              if (reservation?.status == 'confirmed')
+              if (reservation?.status == 'confirmed' &&
+                  !(reservation?.reservationId.startsWith('auto-viewpoint-') ??
+                      false))
                 isRated
                     ? SoftPillBadge(
                         label: strings.visitRatedBadge,
@@ -304,30 +313,36 @@ class _SubgroupUnitCard extends StatelessWidget {
 /// Shared traffic-light pill for live reservation confirmation status,
 /// covering all 5 backend statuses (`pending`, `confirmed`, `rejected`,
 /// `expired`, `cancelled`) and rendering a live `mm:ss` countdown when
-/// `pending` includes `expiresAt`.
+/// awaiting confirmation (`pending` or unbooked `Pendiente a confirmación`).
 class ReservationStatusPill extends StatelessWidget {
   const ReservationStatusPill({
     super.key,
     required this.reservation,
     required this.strings,
+    this.fallbackDeadline,
   });
 
   final ItineraryReservationSummaryDto? reservation;
   final AppStrings strings;
+  final DateTime? fallbackDeadline;
 
   @override
   Widget build(BuildContext context) {
     final status = reservation?.status;
+    final isAutoViewpoint =
+        reservation?.reservationId.startsWith('auto-viewpoint-') ?? false;
     return switch (status) {
       'confirmed' => SoftPillBadge(
-          label: strings.statusConfirmed,
+          label: isAutoViewpoint
+              ? strings.statusConfirmedDirect
+              : strings.statusConfirmed,
           backgroundColor: TerraViaColors.ecoBg,
           textColor: TerraViaColors.ecoText,
           icon: Icons.check_circle_rounded,
         ),
-      'pending' => reservation?.expiresAt != null
+      'pending' => (reservation?.expiresAt ?? fallbackDeadline) != null
           ? _PendingCountdownPill(
-              expiresAt: reservation!.expiresAt!,
+              expiresAt: (reservation?.expiresAt ?? fallbackDeadline)!,
               label: strings.statusPending,
             )
           : SoftPillBadge(
@@ -350,12 +365,17 @@ class ReservationStatusPill extends StatelessWidget {
           textColor: TerraViaColors.dangerText,
           icon: Icons.hourglass_disabled_rounded,
         ),
-      _ => SoftPillBadge(
-          label: strings.statusUnbooked,
-          backgroundColor: TerraViaColors.surfaceSubtle,
-          textColor: TerraViaColors.inkSecondary,
-          icon: Icons.schedule_rounded,
-        ),
+      _ => fallbackDeadline != null
+          ? _PendingCountdownPill(
+              expiresAt: fallbackDeadline!,
+              label: strings.statusUnbooked,
+            )
+          : SoftPillBadge(
+              label: strings.statusUnbooked,
+              backgroundColor: TerraViaColors.warningBg,
+              textColor: TerraViaColors.warningText,
+              icon: Icons.hourglass_top_rounded,
+            ),
     };
   }
 }

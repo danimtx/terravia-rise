@@ -112,6 +112,8 @@ class _ActiveItineraryScreenState extends ConsumerState<ActiveItineraryScreen> {
   int _activeStopIndex = 0;
   int _activeStepIndex = 0;
   bool _routeCompleted = false;
+  DateTime _itineraryPendingDeadline =
+      DateTime.now().toUtc().add(const Duration(minutes: 15));
 
   @override
   void initState() {
@@ -222,6 +224,8 @@ class _ActiveItineraryScreenState extends ConsumerState<ActiveItineraryScreen> {
       _activeStopIndex = 0;
       _activeStepIndex = 0;
       _routeCompleted = false;
+      _itineraryPendingDeadline =
+          DateTime.now().toUtc().add(const Duration(minutes: 15));
     }
 
     final sig =
@@ -453,6 +457,7 @@ class _ActiveItineraryScreenState extends ConsumerState<ActiveItineraryScreen> {
                             activeStopIndex: _activeStopIndex,
                             activeStepIndex: _activeStepIndex,
                             routeCompleted: _routeCompleted,
+                            fallbackDeadline: _itineraryPendingDeadline,
                             reservationLookup: state.reservationForStop,
                             onSelectStop: (idx) {
                               setState(() => _activeStopIndex = idx);
@@ -943,6 +948,7 @@ class _ActiveItineraryScreenState extends ConsumerState<ActiveItineraryScreen> {
                                 state.reservationForStop(block.stopA!),
                             reservationB:
                                 state.reservationForStop(block.stopB!),
+                            fallbackDeadline: _itineraryPendingDeadline,
                             ratedReservationIds: state.ratedReservationIds,
                             onSwapStop: (stop) =>
                                 _handleSwapStop(context, stop, strings),
@@ -956,6 +962,7 @@ class _ActiveItineraryScreenState extends ConsumerState<ActiveItineraryScreen> {
                             hasSubgroupRotation: itinerary.hasSubgroupRotation,
                             reservation:
                                 state.reservationForStop(block.singleStop!),
+                            fallbackDeadline: _itineraryPendingDeadline,
                             isRated:
                                 state.reservationForStop(block.singleStop!) !=
                                         null &&
@@ -1008,12 +1015,13 @@ class _ActiveItineraryScreenState extends ConsumerState<ActiveItineraryScreen> {
           right: 16,
           bottom: 84,
           child: _ConfirmAllBottomBar(
-            stopsCount: itinerary.stops.length,
+            stopsCount: pendingCount > 0 ? pendingCount : itinerary.stops.length,
             isConfirming: state.isConfirmingAll,
             allConfirmed: state.allConfirmed,
             hasPending: state.hasPendingReservations,
             strings: strings,
             onConfirmAll: () => _handleConfirmAll(context, strings),
+            onOpenLiveNav: () => setState(() => _subTabIndex = 1),
           ),
         ),
       ],
@@ -1072,6 +1080,7 @@ class _SubTabPill extends StatelessWidget {
         decoration: BoxDecoration(
           color: selected ? activeBg : Colors.transparent,
           borderRadius: BorderRadius.circular(14),
+          boxShadow: selected ? TerraViaTheme.cardShadow : null,
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -1156,13 +1165,32 @@ class _BookingProgressBanner extends StatelessWidget {
                       : strings.pendingConfirmSummary(pendingCount),
                   style: TextStyle(
                     fontSize: 12,
-                    fontWeight: FontWeight.w500,
+                    fontWeight: FontWeight.w600,
                     color: allDone
                         ? TerraViaColors.ecoText
                         : TerraViaColors.warningText,
                   ),
                 ),
               ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: allDone ? TerraViaColors.ecoBg : TerraViaColors.warningBg,
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              '$confirmedCount/$totalStops',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w800,
+                color: allDone
+                    ? TerraViaColors.ecoText
+                    : TerraViaColors.warningText,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
           ),
         ],
@@ -1348,12 +1376,14 @@ class _SingleStopCard extends StatelessWidget {
     required this.strings,
     required this.onSwap,
     required this.onRate,
+    this.fallbackDeadline,
   });
 
   final ItineraryStopDto stop;
   final int totalPartySize;
   final bool hasSubgroupRotation;
   final ItineraryReservationSummaryDto? reservation;
+  final DateTime? fallbackDeadline;
   final bool isRated;
   final bool isSwapping;
   final bool isOffline;
@@ -1371,6 +1401,8 @@ class _SingleStopCard extends StatelessWidget {
         (reservation?.replacedByPlaceId == null ||
             reservation!.replacedByPlaceId!.isEmpty);
     final emphasizeSwap = isExpired || isManualRejected;
+    final isAutoViewpoint =
+        reservation?.reservationId.startsWith('auto-viewpoint-') ?? false;
 
     return Container(
       padding: const EdgeInsets.all(15),
@@ -1408,13 +1440,20 @@ class _SingleStopCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 10),
-              Text(
-                '${stop.arrivalTime} – ${stop.departureTime}',
-                style: const TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w700,
-                  color: TerraViaColors.inkPrimary,
-                  fontFeatures: [FontFeature.tabularFigures()],
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: TerraViaColors.surfaceSubtle,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  '${stop.arrivalTime} – ${stop.departureTime}',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: TerraViaColors.inkPrimary,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
                 ),
               ),
               const Spacer(),
@@ -1517,6 +1556,7 @@ class _SingleStopCard extends StatelessWidget {
                 child: ReservationStatusPill(
                   reservation: reservation,
                   strings: strings,
+                  fallbackDeadline: fallbackDeadline,
                 ),
               ),
             ],
@@ -1604,7 +1644,7 @@ class _SingleStopCard extends StatelessWidget {
                     style: const TextStyle(fontSize: 12.5),
                   ),
                 ),
-              if (reservation?.status == 'confirmed')
+              if (reservation?.status == 'confirmed' && !isAutoViewpoint)
                 isRated
                     ? SoftPillBadge(
                         label: strings.visitRatedBadge,
@@ -1710,6 +1750,7 @@ class _ConfirmAllBottomBar extends StatelessWidget {
     required this.hasPending,
     required this.strings,
     required this.onConfirmAll,
+    required this.onOpenLiveNav,
   });
 
   final int stopsCount;
@@ -1718,31 +1759,41 @@ class _ConfirmAllBottomBar extends StatelessWidget {
   final bool hasPending;
   final AppStrings strings;
   final VoidCallback onConfirmAll;
+  final VoidCallback onOpenLiveNav;
 
   @override
   Widget build(BuildContext context) {
     if (allConfirmed) {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-        decoration: BoxDecoration(
-          color: TerraViaColors.ecoText,
-          borderRadius: BorderRadius.circular(28),
-          boxShadow: TerraViaTheme.floatingShadow,
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.check_circle_rounded, color: Colors.white, size: 20),
-            const SizedBox(width: 8),
-            Text(
-              strings.allConfirmedBanner,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 14.5,
-                fontWeight: FontWeight.w700,
+      return GestureDetector(
+        onTap: onOpenLiveNav,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+          decoration: BoxDecoration(
+            color: TerraViaColors.ecoText,
+            borderRadius: BorderRadius.circular(28),
+            boxShadow: TerraViaTheme.floatingShadow,
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(Icons.check_circle_rounded, color: Colors.white, size: 20),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  '${strings.allConfirmedBanner} · ${strings.openLiveGuideCta}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
               ),
-            ),
-          ],
+              const SizedBox(width: 4),
+              const Icon(Icons.arrow_forward_rounded, color: Colors.white, size: 17),
+            ],
+          ),
         ),
       );
     }

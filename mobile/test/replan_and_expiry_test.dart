@@ -1051,5 +1051,72 @@ void main() {
 
       await tester.pumpWidget(const SizedBox.shrink());
     });
+
+    testWidgets('viewpoints appear confirmed directly while wineries show Pendiente a confirmación with countdown and Avisar de mi recorrido CTA', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final cache = LocalCacheStore(prefs);
+
+      const viewpointStop = ItineraryStopDto(
+        order: 1,
+        placeId: '33333333-3333-3333-3333-333333333333',
+        zone: 'valle_concepcion',
+        nameEs: 'Mirador del Valle',
+        nameEn: 'Valley Viewpoint',
+        category: 'viewpoint',
+        scale: 'community',
+        maxCapacity: 50,
+        availableSpotsAtArrival: 50,
+        assignedPartySize: 4,
+        location: LatLngDto(lat: -21.6910, lng: -64.6400),
+        arrivalTime: '10:00',
+        departureTime: '10:30',
+        activityCostCentavos: 0,
+        transportToHere: TransportLegDto(
+          mode: 'transit',
+          costCentavos: 2800,
+          durationMin: 20,
+          walkMin: 5,
+        ),
+        reasonEs: 'Vista panorámica del valle.',
+        reasonEn: 'Panoramic valley view.',
+        matchedIntentTags: ['mirador'],
+      );
+      final wineryStop = _stopOld(order: 2);
+
+      await cache.saveActiveItinerary(
+        _sampleItinerary(stops: [viewpointStop, wineryStop]),
+      );
+
+      final api = _ReplanFakeApiClient();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            localCacheStoreProvider.overrideWithValue(cache),
+            terraViaApiClientProvider.overrideWithValue(api),
+            streetRoutingServiceProvider.overrideWithValue(_FakeStreetRouting()),
+          ],
+          child: MaterialApp(
+            theme: TerraViaTheme.buildTheme(),
+            home: const ActiveItineraryScreen(),
+          ),
+        ),
+      );
+
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      // Viewpoint is auto-confirmed immediately (1 of 2 confirmed, 1 pending)
+      expect(find.text('1/2'), findsOneWidget);
+      expect(find.text('Confirmado · Acceso libre'), findsOneWidget);
+      // Winery shows Pendiente a confirmación (never Listo para confirmar) + countdown
+      expect(find.text('Pendiente a confirmación'), findsOneWidget);
+      expect(find.text('Listo para confirmar'), findsNothing);
+      // Bottom CTA says Avisar de mi recorrido (1 lugar)
+      expect(find.text('Avisar de mi recorrido (1 lugar)'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   });
 }

@@ -201,6 +201,12 @@ class ItineraryStopDto {
 
   bool get isSmallProducer => scale != 'industrial';
 
+  /// Viewpoints (`category == 'viewpoint'`) are open-access stops that appear
+  /// confirmed immediately without requiring host approval.
+  bool get isAutoConfirmedStop =>
+      category.toLowerCase() == 'viewpoint' ||
+      nameEs.toLowerCase().contains('mirador');
+
   factory ItineraryStopDto.fromJson(Map<String, dynamic> json) =>
       ItineraryStopDto(
         order: (json['order'] as num).toInt(),

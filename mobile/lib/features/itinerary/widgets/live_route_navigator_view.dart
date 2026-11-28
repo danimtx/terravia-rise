@@ -29,6 +29,7 @@ class LiveRouteNavigatorView extends StatelessWidget {
     required this.onSelectStop,
     required this.onSelectStep,
     required this.onFinishRoute,
+    this.fallbackDeadline,
   });
 
   final ItineraryResponse itinerary;
@@ -44,6 +45,7 @@ class LiveRouteNavigatorView extends StatelessWidget {
   final void Function(int stopIndex) onSelectStop;
   final void Function(int stepIndex) onSelectStep;
   final VoidCallback onFinishRoute;
+  final DateTime? fallbackDeadline;
 
   @override
   Widget build(BuildContext context) {
@@ -313,6 +315,7 @@ class LiveRouteNavigatorView extends StatelessWidget {
                   ReservationStatusPill(
                     reservation: activeReservation,
                     strings: strings,
+                    fallbackDeadline: fallbackDeadline,
                   ),
                 ],
               ),
