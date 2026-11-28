@@ -1,0 +1,349 @@
+enum AppLanguage {
+  es('es'),
+  en('en');
+
+  const AppLanguage(this.code);
+  final String code;
+
+  AppLanguage get toggled => this == AppLanguage.es ? AppLanguage.en : AppLanguage.es;
+}
+
+/// Instant zero-latency bilingual ES/EN string table and helpers.
+final class AppStrings {
+  const AppStrings(this.lang);
+
+  final AppLanguage lang;
+  bool get isEs => lang == AppLanguage.es;
+
+  String pick(String es, String en) => isEs ? es : en;
+
+  String? pickNullable(String? es, String? en) => isEs ? (es ?? en) : (en ?? es);
+
+  // App & Navigation
+  String get appName => 'TerraVia';
+  String get navExplore => pick('Explorar', 'Explore');
+  String get navBuilder => pick('Armar Ruta', 'Build Route');
+  String get navItinerary => pick('Mi Recorrido', 'My Route');
+  String get navStats => pick('Pulso', 'Pulse');
+
+  // Top status & connectivity
+  String get offlineBadge => pick('Modo Rural Offline', 'Rural Offline Mode');
+  String get onlineLive => pick('En vivo', 'Live');
+  String get cachedDataNotice => pick(
+        'Mostrando catálogo guardado localmente (sin conexión)',
+        'Showing locally cached catalog (offline)',
+      );
+  String get realtimeConnected => pick('Sincronizado en vivo', 'Live synced');
+
+  // Cities
+  String cityShortName(String cityId) => switch (cityId) {
+        'tarija' => 'Tarija',
+        'santa-cruz' => 'Santa Cruz',
+        _ => cityId,
+      };
+
+  // Explore screen
+  String get exploreGreeting => pick('Hola, viajero', 'Hey traveler');
+  String get exploreSubtitle => pick('Explora el valle en vivo', 'Explore the valley live');
+  String get expressRouteTitle => pick('Armar Ruta Express', 'Build Express Route');
+  String get expressRouteSubtitle => pick('2.5 – 3 h · 1 bodega + comida casera', '2.5 – 3 h · 1 winery + homemade meal');
+  String get expressRoutePill => pick('2.5 h', '2.5 h');
+  String get flashDealsTitle => pick('Ofertas por tiempo limitado', 'Limited-time farm offers');
+  String get todayOnFarm => pick('Hoy en la finca', 'Today on the farm');
+  String get recommendedTitle => pick('Dónde va la gente', 'Where travelers go');
+  String get recommendedSubtitle => pick(
+        'Bodegas artesanales y comida casera verificadas',
+        'Verified artisanal wineries & homemade kitchens',
+      );
+  String get filterAll => pick('Todos', 'All');
+  String get filterWineries => pick('Bodegas', 'Wineries');
+  String get filterRestaurants => pick('Comedores', 'Kitchens');
+  String get filterTrufis => pick('Trufis', 'Trufis');
+  String get filterFlash => pick('Hoy', 'Today');
+  String get closedToday => pick('Cerrado hoy', 'Closed today');
+  String get strikeAlertPrefix => pick('Aviso vial hoy:', 'Road alert today:');
+  String get noTransitLineNotice => pick(
+        'Sin servicio de trufis en este tramo',
+        'No public trufi service on this corridor',
+      );
+  String maxCapacityLabel(int cap) => pick('Cupo máx: $cap pers.', 'Max capacity: $cap pax');
+  String maxCapacityPerTurn(int cap) => pick('Cupo máx por turno: $cap personas', 'Max per slot: $cap guests');
+  String confirmedVisitsCount(int count) => pick('$count visitas confirmadas', '$count confirmed visits');
+  String walkMinToStop(int min, String stopName) =>
+      pick('A $min min a pie de $stopName', '$min min walk to $stopName');
+  String get includeInRoute => pick('Incluir / Armar ruta aquí', 'Include / Plan route here');
+  String get acceptsDirectConfirm => pick('Confirmación directa con anfitrión', 'Direct host confirmation');
+  String availableUntilLabel(String hhmm) => pick('Hasta las $hhmm', 'Until $hhmm');
+  String beforePriceLabel(String formatted) => pick('antes $formatted', 'was $formatted');
+  String get lastReturnGuaranteed => pick('Último retorno garantizado', 'Last guaranteed return');
+  String everyMinutes(int min) => pick('cada $min min', 'every $min min');
+  String get originTerminal => pick('Cabecera de salida', 'Departure hub');
+  String get serviceSuspended => pick('Servicio suspendido hoy', 'Service suspended today');
+  String get serviceNormal => pick('Operando normal', 'Operating normally');
+  String get noPlacesFound => pick('Sin lugares en este filtro', 'No places match this filter');
+  String get retry => pick('Reintentar', 'Retry');
+
+  // Categories
+  String categoryLabel(String category) => switch (category) {
+        'winery' => pick('Bodega / Viñedo', 'Winery / Vineyard'),
+        'farm' => pick('Finca Rural', 'Rural Farm'),
+        'restaurant' => pick('Comedor Casero', 'Homemade Kitchen'),
+        'viewpoint' => pick('Mirador', 'Viewpoint'),
+        'lodging' => pick('Hospedaje', 'Lodging'),
+        'experience' => pick('Experiencia', 'Experience'),
+        _ => category,
+      };
+
+  // Scales
+  String scaleLabel(String scale) => switch (scale) {
+        'family' => pick('Productor Familiar', 'Family Producer'),
+        'artisanal' => pick('Artesanal', 'Artisanal'),
+        'community' => pick('Comunitario', 'Community'),
+        'industrial' => pick('Industrial', 'Industrial'),
+        _ => scale,
+      };
+
+  // Zones
+  String zoneLabel(String zone) => switch (zone) {
+        'valle_concepcion' => 'Valle de la Concepción',
+        'calamuchita' => 'Calamuchita',
+        'san_lorenzo' => 'San Lorenzo',
+        'tomatitas' => 'Tomatitas',
+        'chocloca' => 'Chocloca',
+        'santa_ana' => 'Santa Ana',
+        'centro' => pick('Centro Histórico', 'Historic Center'),
+        'samaipata' => 'Samaipata',
+        _ => zone.replaceAll('_', ' '),
+      };
+
+  // Origin regions
+  String originRegionLabel(String region) => switch (region) {
+        'santa_cruz' => 'Santa Cruz',
+        'la_paz' => 'La Paz',
+        'tarija' => 'Tarija',
+        'cochabamba' => 'Cochabamba',
+        'chuquisaca' => 'Chuquisaca',
+        'oruro_potosi' => 'Oruro / Potosí',
+        'beni_pando' => 'Beni / Pando',
+        'international' => pick('Exterior / Internacional', 'International'),
+        _ => region,
+      };
+
+  // Group types
+  String groupTypeLabel(String groupType) => switch (groupType) {
+        'independent' => pick('Independiente (1–6)', 'Independent (1–6)'),
+        'delegation' => pick('Delegación (7–60)', 'Delegation (7–60)'),
+        'operator' => pick('Operador', 'Tour Operator'),
+        _ => groupType,
+      };
+
+  String groupTypeShort(String groupType) => switch (groupType) {
+        'independent' => pick('Independientes', 'Independent'),
+        'delegation' => pick('Delegaciones', 'Delegations'),
+        'operator' => pick('Operadores', 'Operators'),
+        _ => groupType,
+      };
+
+  // Mobility
+  String mobilityLabel(String mobility) => switch (mobility) {
+        'transit' => pick('Trufi Público', 'Public Trufi'),
+        'charter' => pick('Transporte Grupal Expreso', 'Group Charter Bus'),
+        'car' => pick('Auto / Taxi Propio', 'Private Car / Taxi'),
+        _ => mobility,
+      };
+
+  String mobilitySubtitle(String mobility) => switch (mobility) {
+        'transit' => pick('1–8 pax · Rutas rurales', '1–8 pax · Rural routes'),
+        'charter' => pick('7–60 pax · Minibús / Coaster', '7–60 pax · Minibus / Coaster'),
+        'car' => pick('1–10 pax · Movilidad propia', '1–10 pax · Own vehicle'),
+        _ => '',
+      };
+
+  // Route Builder screen
+  String get builderTitle => pick('Arma tu recorrido', 'Build your route');
+  String get builderSubtitle => pick(
+        'Para parejas, delegaciones y operadores',
+        'For couples, delegations & tour operators',
+      );
+  String get quickPresetsTitle => pick('Accesos rápidos de 1 toque', '1-tap quick presets');
+  String get presetDelegationTitle => pick('Delegación 24 pax', '24 pax Delegation');
+  String get presetDelegationSub => pick('Rotación P5 · Santa Cruz · Bs 2,400', 'P5 Rotation · Santa Cruz · Bs 2,400');
+  String get presetCoupleTitle => pick('Pareja en Trufi', 'Couple by Trufi');
+  String get presetCoupleSub => pick('Sin auto · La Paz · Bs 200', 'Car-free · La Paz · Bs 200');
+  String get presetForeignTitle => 'Foreign Visitors (EN)';
+  String get presetForeignSub => pick('4 pax · Inglés · Trufi · Bs 450', '4 pax · English · Trufi · Bs 450');
+  String get presetExpressTitle => pick('Ruta Express', 'Express Route');
+  String get presetExpressSub => pick('2.5 – 3 h · Salida inmediata', '2.5 – 3 h · Quick outing');
+
+  String get groupProfileLabel => pick('Perfil y tamaño del grupo', 'Group profile & size');
+  String peopleCountLabel(int n) => pick('$n ${n == 1 ? 'persona' : 'personas'}', '$n ${n == 1 ? 'guest' : 'guests'}');
+  String get autoCharterNote => pick(
+        'Para grupos grandes se activa logística en minibús/expreso contratado (unidades de 15 pax) con margen grupal en paradas.',
+        'For large groups, chartered minibus logistics (15-pax units) with group stop buffers are automatically activated.',
+      );
+  String get originQuestion => pick('¿De dónde nos visitan?', 'Where are you visiting from?');
+  String get budgetTotalLabel => pick('Presupuesto total del grupo', 'Total group budget');
+  String perPersonEquivalent(String formatted) => pick('Equivale a $formatted / persona', 'Equals $formatted / person');
+  String get scheduleLabel => pick('Ventana horaria', 'Time window');
+  String get startLabel => pick('Salida', 'Start');
+  String get endLabel => pick('Retorno', 'Return');
+  String get mobilitySectionLabel => pick('Movilidad', 'Mobility');
+  String get intentLabel => pick('¿Qué experiencia buscan?', 'What experience are you looking for?');
+  String get intentHint => pick(
+        'Ej. Viñedo familiar con vino patero, comida casera y vista al valle...',
+        'E.g. Authentic small family winery, artisanal singani & countryside view...',
+      );
+  String get generateRouteCta => pick('Generar Recorrido Coordinado', 'Generate Coordinated Route');
+  String get generatingRoute => pick('Calculando cupos, rutas y presupuesto...', 'Checking capacity, routes & budget...');
+  String get switchToCharterCta => pick('Cambiar a Transporte Grupal Expreso', 'Switch to Group Charter Bus');
+  String get switchToCarCta => pick('Recalcular en Taxi / Auto', 'Recalculate with Car / Taxi');
+
+  // Active Itinerary screen
+  String get emptyItineraryTitle => pick('Aún no tienes un recorrido activo', 'No active itinerary yet');
+  String get emptyItinerarySubtitle => pick(
+        'Crea tu primer recorrido coordinado o prueba la Ruta Express en 1 toque.',
+        'Create your first coordinated itinerary or try the 1-tap Express Route.',
+      );
+  String get goToBuilderCta => pick('Ir a Armar Ruta', 'Go to Route Builder');
+  String get xrayButtonLabel => pick('Rayos X: IA vs. Sin IA', 'X-Ray: AI vs. Baseline');
+  String get confirmAllPrefix => pick('Confirmar todo el recorrido', 'Confirm entire route');
+  String confirmAllCta(int count) => pick(
+        'Confirmar todo el recorrido ($count ${count == 1 ? 'establecimiento' : 'establecimientos'})',
+        'Confirm entire route ($count ${count == 1 ? 'venue' : 'venues'})',
+      );
+  String get confirmingAll => pick('Enviando solicitudes en paralelo...', 'Sending parallel requests...');
+  String get allConfirmedBanner => pick('Todo el recorrido confirmado', 'Entire route confirmed');
+  String get liveTrafficLight => pick('Semáforo en vivo', 'Live traffic light');
+  String get totalBudget => pick('Total', 'Total');
+  String get transportCost => pick('Transporte', 'Transport');
+  String get activitiesCost => pick('Experiencias', 'Experiences');
+  String get remainingBudget => pick('Saldo libre', 'Remaining');
+  String get guaranteeCapacity => pick('Cupos verificados', 'Capacity verified');
+  String get guaranteeBudget => pick('Dentro del presupuesto', 'Within budget');
+  String guaranteeLastTrufi(String hhmm) => pick('Último trufi $hhmm', 'Last trufi $hhmm');
+  String get guaranteeOpen => pick('Horarios validados', 'Hours verified');
+
+  String get localImpactTitle => pick('Impacto económico local directo', 'Direct local economic impact');
+  String localImpactSubtitle(String pct) => pick(
+        '$pct destinado a familias productoras y transporte local',
+        '$pct goes directly to family producers & local transport',
+      );
+  String savedVsTaxiLabel(String formatted) => pick('Ahorro vs. taxis: $formatted', 'Saved vs. taxis: $formatted');
+
+  String simultaneousTitle(String start, String end) =>
+      pick('Distribución Simultánea ($start – $end)', 'Simultaneous Rotation ($start – $end)');
+  String simultaneousSubtitle(int partySize) => pick(
+        'Para respetar el aforo familiar sin saturar a los productores, el grupo de $partySize se divide en dos locales vecinos y luego se reúne:',
+        'To respect family-scale capacity without crowding hosts, the group of $partySize splits across two nearby venues and reunites afterwards:',
+      );
+  String subgroupHeader(String label, int pax) =>
+      pick('Subgrupo $label ($pax pers.)', 'Subgroup $label ($pax pax)');
+  String fullGroupBadge(int pax) => pick('Grupo Completo Reunido ($pax pers.)', 'Full Group Reunited ($pax pax)');
+
+  String get statusPending => pick('Esperando confirmación del anfitrión...', 'Waiting for host confirmation...');
+  String get statusConfirmed => pick('Confirmado por el anfitrión', 'Confirmed by host');
+  String get statusRejected => pick('Sin cupo — Reorganizado', 'No availability — Reorganized');
+  String get statusRejectedManual => pick('Sin cupo — Cambia esta parada', 'No availability — Swap this stop');
+  String get statusUnbooked => pick('Listo para confirmar', 'Ready to confirm');
+
+  String get replanBannerTitle => pick('Contingencia resuelta automáticamente', 'Contingency resolved automatically');
+  String get notifyNewHostCta => pick('Enviar aviso al nuevo establecimiento', 'Notify new establishment');
+  String get notifyingNewHost => pick('Enviando solicitud...', 'Sending request...');
+  String get swapStopCta => pick('Cambiar parada', 'Swap stop');
+  String get swapStopOfflineCta => pick('Cambiar parada (Offline)', 'Swap stop (Offline)');
+  String get offlineEdgeBadge => pick(
+        'Recalculado localmente sin conexión (Edge)',
+        'Recalculated locally offline (Edge)',
+      );
+  String get rateVisitCta => pick('Calificar visita', 'Rate visit');
+  String get visitRatedBadge => pick('Visita calificada', 'Visit rated');
+  String get rateModalTitle => pick('Califica tu visita confirmada', 'Rate your confirmed visit');
+  String get rateCommentHint => pick('Comentario breve opcional (máx 160 caracteres)...', 'Optional short comment (max 160 chars)...');
+  String get submitRatingCta => pick('Enviar calificación', 'Submit rating');
+  String get ratingThanks => pick('¡Gracias! Tu reseña verificada ya suma al productor.', 'Thank you! Your verified review now supports this host.');
+  String get returnTripTitle => pick('Retorno asegurado', 'Guaranteed return');
+
+  // X-Ray Sheet
+  String get xrayTitle => pick('Modo Rayos X: IA vs. Sin IA', 'X-Ray Mode: AI vs. Baseline');
+  String get xraySubtitle => pick(
+        'Misma solicitud ejecutada en vivo sobre el motor RAG Híbrido y el Baseline determinista',
+        'Same request executed live across the Hybrid RAG engine and deterministic Baseline',
+      );
+  String get xrayAiCol => pick('TerraVia IA (RAG Híbrido)', 'TerraVia AI (Hybrid RAG)');
+  String get xrayBaseCol => pick('Tradicional Sin IA (Baseline)', 'Traditional No-AI (Baseline)');
+  String get xrayLoadingBaseline => pick('Ejecutando motor Sin IA (Baseline) en vivo...', 'Running live Baseline engine...');
+  String get xrayStopsLabel => pick('Paradas y distribución', 'Stops & distribution');
+  String get xrayIntentLabel => pick('Coincidencia con intención', 'Intent matching');
+  String get xraySmallProdLabel => pick('Economía familiar/artesanal', 'Family/artisanal share');
+  String get xrayGuaranteesLabel => pick('Garantías deterministas (C#)', 'Deterministic guarantees (C#)');
+  String get xrayLatencyCostLabel => pick('Latencia y costo real', 'Real latency & cost');
+  String get xrayJuryNote => pick(
+        '¿Qué usa IA y qué NO? La IA comprende intención semántica y explica el recorrido; el código determinista C# verifica aforos por hora, divide subgrupos, calcula centavos y garantiza horarios de transporte.',
+        'What uses AI and what does NOT? AI understands semantic intent and explains the route; deterministic C# verifies hourly capacity, splits subgroups, computes exact centavos, and guarantees transport schedules.',
+      );
+
+  // Institutional Stats screen
+  String get statsTitle => pick('Pulso Turístico', 'Tourism Pulse');
+  String get statsSubtitle => pick('Analítica institucional en tiempo real', 'Real-time institutional analytics');
+  String get kpiVisitors => pick('Visitantes Confirmados', 'Confirmed Visitors');
+  String get kpiSmallProducers => pick('Pequeños Productores', 'Small Producers');
+  String get kpiVisits => pick('Visitas Coordinadas', 'Coordinated Visits');
+  String pendingSuffix(int count) => pick('+$count en curso', '+$count pending');
+  String get chartOriginTitle => pick('¿De dónde nos visitan?', 'Where do visitors come from?');
+  String get chartGroupTypeTitle => pick('Distribución por tipo de grupo', 'Distribution by group type');
+  String get chartZoneTitle => pick('Flujo por zona rural', 'Flow by rural zone');
+  String get chartTopPlacesTitle => pick('Establecimientos más visitados', 'Most visited establishments');
+  String get statsPrivacyFooter => pick(
+        'Estadísticas agregadas 100% anónimas generadas sin recolectar nombres, documentos ni teléfonos de los visitantes.',
+        '100% anonymous aggregated statistics generated without collecting visitor names, IDs, or phone numbers.',
+      );
+  String get noStatsYet => pick('Aún no hay visitas registradas para esta ciudad.', 'No visits recorded for this city yet.');
+
+  // Backend ProblemDetails code translation
+  String errorMessageForCode(String? code, String? fallbackDetail) {
+    return switch (code) {
+      'BUDGET_INFEASIBLE' => pick(
+          'El presupuesto no alcanza para este grupo y horario. Prueba aumentar un poco el monto en Bs o reducir el grupo.',
+          'The budget is not enough for this group and schedule. Try raising the Bs amount or reducing party size.',
+        ),
+      'TRANSIT_GROUP_TOO_LARGE' => pick(
+          'Un grupo de más de 8 personas no cabe en un solo trufi público. Cambia a Transporte Grupal Expreso en 1 toque.',
+          'Groups larger than 8 cannot fit in a single public trufi. Switch to Group Charter Bus in 1 tap.',
+        ),
+      'CAR_GROUP_TOO_LARGE' => pick(
+          'Un grupo de más de 10 personas excede vehículos particulares. Cambia a Transporte Grupal Expreso en 1 toque.',
+          'Groups larger than 10 exceed private car capacity. Switch to Group Charter Bus in 1 tap.',
+        ),
+      'TRANSIT_SUSPENDED' => pick(
+          'Hoy no sale transporte público rural por paro o bloqueo en los corredores. Puedes recalcular inmediatamente en Auto / Taxi o Expreso Grupal.',
+          'Public rural transit is suspended today due to a strike or roadblock. Recalculate instantly with Car / Taxi or Group Charter.',
+        ),
+      'CAPACITY_UNAVAILABLE' || 'CAPACITY_EXCEEDED' => pick(
+          'No queda cupo disponible en ese horario para el tamaño del grupo. Prueba ajustar la hora de inicio.',
+          'Not enough available capacity for that group size in this slot. Try adjusting the start time.',
+        ),
+      'NO_REPLACEMENT_AVAILABLE' => pick(
+          'No se encontró un reemplazo automático dentro del presupuesto y horario actual. Puedes ajustar o cambiar la parada manualmente.',
+          'No automatic replacement matched the current budget and schedule. You can swap or adjust manually.',
+        ),
+      'RESERVATION_NOT_CONFIRMED' => pick(
+          'Solo puedes calificar visitas que ya hayan sido confirmadas por el anfitrión.',
+          'You can only rate visits that have been confirmed by the host.',
+        ),
+      'RESERVATION_ALREADY_RATED' => pick(
+          'Ya calificaste esta visita anteriormente.',
+          'You have already rated this visit.',
+        ),
+      'NO_CANDIDATES' => pick(
+          'No hay establecimientos abiertos que coincidan con los filtros actuales.',
+          'No open establishments match the current filters.',
+        ),
+      _ => (fallbackDetail != null && fallbackDetail.trim().isNotEmpty)
+          ? fallbackDetail
+          : pick(
+              'Ocurrió un problema al conectar con TerraVia. Intenta nuevamente.',
+              'Could not complete the request with TerraVia. Please try again.',
+            ),
+    };
+  }
+}
