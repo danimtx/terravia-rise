@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:terravia_mobile/core/config/app_config.dart';
 import 'package:terravia_mobile/core/money/centavos_formatter.dart';
 import 'package:terravia_mobile/features/itinerary/offline_stop_replacer.dart';
 import 'package:terravia_mobile/models/catalog_models.dart';
@@ -6,6 +7,16 @@ import 'package:terravia_mobile/models/itinerary_models.dart';
 import 'package:terravia_mobile/models/reservation_models.dart';
 
 void main() {
+  group('AppConfig', () {
+    test('defaults to deployed Render HTTPS API URL without trailing slash', () {
+      expect(
+        AppConfig.apiBaseUrl,
+        'https://terravia-rise-api.onrender.com',
+      );
+      expect(AppConfig.apiBaseUrl.endsWith('/'), isFalse);
+    });
+  });
+
   group('CentavosFormatter', () {
     test('formats integer centavos cleanly without floating-point errors', () {
       expect(CentavosFormatter.formatBs(18800), 'Bs 188');
