@@ -12,4 +12,5 @@ backend/.env.*
 backend/src/TerraVia.Api/appsettings.json
 **/appsettings.Local.json
 !**/appsettings.example.json
+PITCH_BASE.md
 

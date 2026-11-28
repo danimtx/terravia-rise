@@ -85,9 +85,31 @@ public sealed class TelegramUpdateHandler
         if (data.StartsWith("u:", StringComparison.Ordinal))
         {
             var parts = data.Split(':');
-            if (parts.Length == 3 && Guid.TryParse(parts[1], out var draftId) && parts[2] is "p" or "d")
+            if (parts.Length == 3 && Guid.TryParse(parts[1], out var draftId) && parts[2] is "p" or "d" or "n")
             {
                 await bot.AnswerCallbackQuery(cb.Id, "Actualizando...", cancellationToken: ct);
+                if (parts[2] == "n")
+                {
+                    var draftUc = scope.ServiceProvider.GetRequiredService<CreateProducerUpdateDraftUseCase>();
+                    var preview = await draftUc.BuildRegularPricePreviewAsync(draftId, chatId, ct);
+                    if (preview is null)
+                    {
+                        if (messageId.HasValue)
+                            await bot.EditMessageText(chatId: chatId, messageId: messageId.Value, text: "⚠️ Borrador no encontrado o ya procesado.", cancellationToken: ct);
+                        return;
+                    }
+
+                    var publishKb = new InlineKeyboardMarkup()
+                        .AddButton(InlineKeyboardButton.WithCallbackData("✅ Publicar en el mapa", $"u:{draftId}:p"))
+                        .AddButton(InlineKeyboardButton.WithCallbackData("🗑 Descartar", $"u:{draftId}:d"));
+
+                    if (messageId.HasValue)
+                        await bot.EditMessageText(chatId: chatId, messageId: messageId.Value, text: preview, replyMarkup: publishKb, cancellationToken: ct);
+                    else
+                        await bot.SendMessage(chatId: chatId, text: preview, replyMarkup: publishKb, cancellationToken: ct);
+                    return;
+                }
+
                 var publishUc = scope.ServiceProvider.GetRequiredService<PublishProducerUpdateUseCase>();
                 var msgText = parts[2] == "p"
                     ? await publishUc.PublishDraftAsync(draftId, chatId, ct)
@@ -230,6 +252,14 @@ public sealed class TelegramUpdateHandler
 
             try
             {
+                var draftUc = scope.ServiceProvider.GetRequiredService<CreateProducerUpdateDraftUseCase>();
+                var priceCompletion = await draftUc.TryCompletePendingPriceAsync(linked, text, ct);
+                if (priceCompletion is not null)
+                {
+                    await SendDraftOutcomeReplyAsync(bot, chatId, priceCompletion, ct);
+                    return;
+                }
+
                 var clock = scope.ServiceProvider.GetRequiredService<IClock>();
                 var catalogRepo = scope.ServiceProvider.GetRequiredService<ICatalogRepository>();
                 var city = await catalogRepo.GetCityByIdAsync(linked.CityId, ct);
@@ -329,10 +359,28 @@ public sealed class TelegramUpdateHandler
 
         var draftUc = sp.GetRequiredService<CreateProducerUpdateDraftUseCase>();
         var outcome = await draftUc.ExecuteAsync(place, parsed, source, ct);
+        await SendDraftOutcomeReplyAsync(bot, chatId, outcome, ct);
+    }
 
-        if (outcome.IsAlreadyPublished)
+    private static async Task SendDraftOutcomeReplyAsync(
+        ITelegramBotClient bot,
+        long chatId,
+        ProducerDraftOutcome outcome,
+        CancellationToken ct)
+    {
+        if (outcome.IsNoOp || outcome.IsAlreadyPublished)
         {
             await bot.SendMessage(chatId: chatId, text: outcome.PreviewText, cancellationToken: ct);
+            return;
+        }
+
+        if (outcome.NeedsPriceClarification)
+        {
+            var askKb = new InlineKeyboardMarkup()
+                .AddButton(InlineKeyboardButton.WithCallbackData("💵 Usar tarifa normal", $"u:{outcome.DraftId}:n"))
+                .AddButton(InlineKeyboardButton.WithCallbackData("🗑 Descartar", $"u:{outcome.DraftId}:d"));
+
+            await bot.SendMessage(chatId: chatId, text: outcome.PreviewText, replyMarkup: askKb, cancellationToken: ct);
             return;
         }
 
@@ -361,6 +409,15 @@ public sealed class TelegramUpdateHandler
             return;
         }
 
+        if (!existing.PriceCentavos.HasValue && !string.IsNullOrWhiteSpace(existing.SpecialEs))
+        {
+            var missingMsg = CreateProducerUpdateDraftUseCase.BuildMissingPricePrompt(
+                place.NameEs, existing.ValidDate, today, existing.SpecialEs);
+            await SendDraftOutcomeReplyAsync(
+                bot, chatId, new ProducerDraftOutcome(existing.Id, missingMsg, true, false, true), ct);
+            return;
+        }
+
         var preview = CreateProducerUpdateDraftUseCase.BuildPreviewText(
             place.NameEs,
             existing.ValidDate,
@@ -374,11 +431,8 @@ public sealed class TelegramUpdateHandler
             existing.RawTranscript,
             "ℹ️ Ya tienes este borrador pendiente (no se creó un duplicado):");
 
-        var kb = new InlineKeyboardMarkup()
-            .AddButton(InlineKeyboardButton.WithCallbackData("✅ Publicar en el mapa", $"u:{existing.Id}:p"))
-            .AddButton(InlineKeyboardButton.WithCallbackData("🗑 Descartar", $"u:{existing.Id}:d"));
-
-        await bot.SendMessage(chatId: chatId, text: preview, replyMarkup: kb, cancellationToken: ct);
+        await SendDraftOutcomeReplyAsync(
+            bot, chatId, new ProducerDraftOutcome(existing.Id, preview, true, false, false), ct);
     }
 
     private static async Task SendAgendaAsync(

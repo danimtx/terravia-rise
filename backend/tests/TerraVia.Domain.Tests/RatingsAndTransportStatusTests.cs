@@ -6,6 +6,7 @@ using TerraVia.Domain.Catalog;
 using TerraVia.Domain.Common;
 using TerraVia.Domain.Reservations;
 using TerraVia.Domain.Routes;
+using TerraVia.Infrastructure.Ai;
 
 namespace TerraVia.Domain.Tests;
 
@@ -233,6 +234,50 @@ public class RatingsAndTransportStatusTests
         Assert.Contains("Especial publicado hoy: Chancho a la cruz", agendaSun);
     }
 
+    [Fact]
+    public async Task CreateProducerUpdateDraftUseCase_AsksForPriceWhenMissing_AndCompletesOnReply()
+    {
+        Assert.False(GeminiProducerAssistant.HasExplicitPriceMention("mañana chancho a la cruz en mi bodega"));
+        Assert.False(GeminiProducerAssistant.HasExplicitPriceMention("hoy solo recibo 10 personas hasta las 17:00"));
+        Assert.True(GeminiProducerAssistant.HasExplicitPriceMention("mañana chancho a la cruz a 45 bs"));
+        Assert.False(GeminiProducerAssistant.HasExplicitTimeMention("mañana chancho a la cruz en mi bodega"));
+        Assert.True(GeminiProducerAssistant.HasExplicitTimeMention("hoy abrimos hasta las 17:00"));
+
+        var place = new Place(
+            Guid.NewGuid(), "tarija", "don-benigno", "valle_concepcion",
+            "Viñedo Don Benigno", "Don Benigno", "winery", "family", 14, "", "",
+            ["vino"], new LatLng(-21.6932, -64.6551), 3000, 60, AlwaysOpen, true, 123, null, Array.Empty<Guid>());
+
+        var producerRepo = new FakeProducerRepository();
+        var catalogRepo = new FakeCityOnlyCatalogRepository(Tarija);
+        var uc = new CreateProducerUpdateDraftUseCase(producerRepo, catalogRepo, new FixedClock(new DateOnly(2026, 11, 28)));
+
+        var noPriceInterp = new ProducerAssistantInterpretation(
+            "update_daily_status", 2, true, null, "Chancho a la cruz", "Wood-fired pork", null, null,
+            "mañana chancho a la cruz en mi bodega", TargetDateOffsetDays: 1);
+
+        var first = await uc.ExecuteAsync(place, noPriceInterp, "telegram_text");
+        Assert.True(first.NeedsPriceClarification);
+        Assert.Contains("Falta el precio", first.PreviewText);
+        Assert.Single(producerRepo.Drafts);
+
+        // User replies with price "45 bs"
+        var completed = await uc.TryCompletePendingPriceAsync(place, "45 bs");
+        Assert.NotNull(completed);
+        Assert.False(completed!.NeedsPriceClarification);
+        Assert.Equal(first.DraftId, completed.DraftId);
+        Assert.Equal(4500, producerRepo.Drafts[0].PriceCentavos);
+        Assert.Contains("Bs 45", completed.PreviewText);
+        Assert.Single(producerRepo.Drafts);
+
+        // Greeting / empty update does not create a junk draft
+        var greeting = new ProducerAssistantInterpretation(
+            "update_daily_status", 2, true, null, null, null, null, null, "Hola buenos días");
+        var noop = await uc.ExecuteAsync(place, greeting, "telegram_text");
+        Assert.True(noop.IsNoOp);
+        Assert.Single(producerRepo.Drafts);
+    }
+
     private sealed class FixedClock(DateOnly today) : IClock
     {
         public DateTimeOffset UtcNow => new(today.ToDateTime(new TimeOnly(12, 0)), TimeSpan.FromHours(-4));
@@ -262,6 +307,20 @@ public class RatingsAndTransportStatusTests
 
         public Task<IReadOnlyDictionary<DateOnly, DailySpecial>> GetDailyUpdatesInRangeAsync(Guid placeId, DateOnly fromDate, DateOnly toDate, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyDictionary<DateOnly, DailySpecial>>(new Dictionary<DateOnly, DailySpecial>());
+
+        public Task<ProducerDraftRecord?> GetLatestDraftAwaitingPriceAsync(Guid placeId, TimeSpan maxAge, CancellationToken ct = default)
+        {
+            var match = Drafts.LastOrDefault(d => d.PlaceId == placeId && d.Status == "draft" && !string.IsNullOrWhiteSpace(d.SpecialEs) && !d.PriceCentavos.HasValue);
+            return Task.FromResult(match);
+        }
+
+        public Task<ProducerDraftRecord?> UpdateDraftPriceAsync(Guid draftId, int? priceCentavos, string updatedTranscript, CancellationToken ct = default)
+        {
+            var idx = Drafts.FindIndex(d => d.Id == draftId && d.Status == "draft");
+            if (idx < 0) return Task.FromResult<ProducerDraftRecord?>(null);
+            Drafts[idx] = Drafts[idx] with { PriceCentavos = priceCentavos, RawTranscript = updatedTranscript };
+            return Task.FromResult<ProducerDraftRecord?>(Drafts[idx]);
+        }
 
         public Task<Guid> CreateDailyDraftAsync(ProducerDraftRecord draft, CancellationToken ct = default)
         {

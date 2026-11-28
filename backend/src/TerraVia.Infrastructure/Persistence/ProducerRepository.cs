@@ -158,6 +158,48 @@ public sealed class ProducerRepository : IProducerRepository
             cancellationToken: ct));
     }
 
+    public async Task<ProducerDraftRecord?> GetLatestDraftAwaitingPriceAsync(Guid placeId, TimeSpan maxAge, CancellationToken ct = default)
+    {
+        await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
+        const string sql = """
+            SELECT id, place_id, city_id, valid_date, is_open_today, capacity_override,
+                   special_es, special_en, price_centavos, available_until,
+                   source, raw_transcript, status
+            FROM public.place_daily_drafts
+            WHERE place_id = @PlaceId
+              AND status = 'draft'
+              AND special_es IS NOT NULL
+              AND price_centavos IS NULL
+              AND created_at >= (now() - @MaxAge)
+            ORDER BY created_at DESC
+            LIMIT 1;
+            """;
+
+        return await conn.QuerySingleOrDefaultAsync<ProducerDraftRecord>(
+            new CommandDefinition(sql, new { PlaceId = placeId, MaxAge = maxAge }, cancellationToken: ct));
+    }
+
+    public async Task<ProducerDraftRecord?> UpdateDraftPriceAsync(
+        Guid draftId,
+        int? priceCentavos,
+        string updatedTranscript,
+        CancellationToken ct = default)
+    {
+        await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
+        const string sql = """
+            UPDATE public.place_daily_drafts
+            SET price_centavos = @PriceCentavos,
+                raw_transcript = @UpdatedTranscript
+            WHERE id = @Id AND status = 'draft'
+            RETURNING id, place_id, city_id, valid_date, is_open_today, capacity_override,
+                      special_es, special_en, price_centavos, available_until,
+                      source, raw_transcript, status;
+            """;
+
+        return await conn.QuerySingleOrDefaultAsync<ProducerDraftRecord>(
+            new CommandDefinition(sql, new { Id = draftId, PriceCentavos = priceCentavos, UpdatedTranscript = updatedTranscript }, cancellationToken: ct));
+    }
+
     public async Task<Guid> CreateDailyDraftAsync(ProducerDraftRecord draft, CancellationToken ct = default)
     {
         await using var conn = await _connectionFactory.OpenConnectionAsync(ct);

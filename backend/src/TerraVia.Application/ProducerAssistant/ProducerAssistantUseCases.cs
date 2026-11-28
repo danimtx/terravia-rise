@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
 using TerraVia.Application.Catalog;
 using TerraVia.Application.Common;
 using TerraVia.Domain.Catalog;
@@ -36,7 +38,9 @@ public sealed record ProducerDraftOutcome(
     Guid DraftId,
     string PreviewText,
     bool IsDuplicate,
-    bool IsAlreadyPublished);
+    bool IsAlreadyPublished,
+    bool NeedsPriceClarification = false,
+    bool IsNoOp = false);
 
 public interface IProducerRepository
 {
@@ -56,6 +60,8 @@ public interface IProducerRepository
         int? priceCentavos = null,
         TimeOnly? availableUntil = null,
         CancellationToken ct = default);
+    Task<ProducerDraftRecord?> GetLatestDraftAwaitingPriceAsync(Guid placeId, TimeSpan maxAge, CancellationToken ct = default);
+    Task<ProducerDraftRecord?> UpdateDraftPriceAsync(Guid draftId, int? priceCentavos, string updatedTranscript, CancellationToken ct = default);
     Task<Guid> CreateDailyDraftAsync(ProducerDraftRecord draft, CancellationToken ct = default);
     Task<ProducerDraftRecord?> GetDailyDraftAsync(Guid draftId, CancellationToken ct = default);
     Task<bool> PublishDailyDraftAsync(Guid draftId, CancellationToken ct = default);
@@ -126,6 +132,21 @@ public sealed class CreateProducerUpdateDraftUseCase
         string source,
         CancellationToken ct = default)
     {
+        if (parsed.IsOpenToday &&
+            string.IsNullOrWhiteSpace(parsed.SpecialEs) &&
+            !parsed.CapacityOverride.HasValue &&
+            !parsed.PriceCentavos.HasValue &&
+            !parsed.AvailableUntil.HasValue)
+        {
+            return new ProducerDraftOutcome(
+                Guid.Empty,
+                $"👋 ¡Hola, {place.NameEs}! Para publicar una novedad dime qué plato/actividad tendrás y su precio (ej. \"Mañana chancho a la cruz a 45 Bs\"), o ajusta tu aforo/horario (ej. \"Hoy solo hasta 10 personas\" o \"Cerramos a las 16:00\"). También puedes usar /agenda o /semana.",
+                IsDuplicate: false,
+                IsAlreadyPublished: false,
+                NeedsPriceClarification: false,
+                IsNoOp: true);
+        }
+
         var city = await _catalogRepository.GetCityByIdAsync(place.CityId, ct);
         var today = _clock.TodayInTimezone(city?.Timezone ?? "America/La_Paz");
         var targetDate = today.AddDays(Math.Clamp(parsed.TargetDateOffsetDays, 0, 14));
@@ -152,6 +173,16 @@ public sealed class CreateProducerUpdateDraftUseCase
                     $"ℹ️ Ya tienes publicada esa misma novedad para {whenLabel} en {place.NameEs}. No se volvió a duplicar en la base de datos.",
                     IsDuplicate: true,
                     IsAlreadyPublished: true);
+            }
+
+            if (!existing.PriceCentavos.HasValue && !string.IsNullOrWhiteSpace(existing.SpecialEs))
+            {
+                return new ProducerDraftOutcome(
+                    existing.Id,
+                    BuildMissingPricePrompt(place.NameEs, existing.ValidDate, today, existing.SpecialEs),
+                    IsDuplicate: true,
+                    IsAlreadyPublished: false,
+                    NeedsPriceClarification: true);
             }
 
             var dupPreview = BuildPreviewText(
@@ -192,6 +223,16 @@ public sealed class CreateProducerUpdateDraftUseCase
 
         await _producerRepository.CreateDailyDraftAsync(record, ct);
 
+        if (!string.IsNullOrWhiteSpace(parsed.SpecialEs) && !parsed.PriceCentavos.HasValue)
+        {
+            return new ProducerDraftOutcome(
+                draftId,
+                BuildMissingPricePrompt(place.NameEs, targetDate, today, parsed.SpecialEs),
+                IsDuplicate: false,
+                IsAlreadyPublished: false,
+                NeedsPriceClarification: true);
+        }
+
         var preview = BuildPreviewText(
             place.NameEs,
             targetDate,
@@ -205,6 +246,99 @@ public sealed class CreateProducerUpdateDraftUseCase
             parsed.Transcript);
 
         return new ProducerDraftOutcome(draftId, preview, IsDuplicate: false, IsAlreadyPublished: false);
+    }
+
+    public async Task<ProducerDraftOutcome?> TryCompletePendingPriceAsync(
+        Place place,
+        string userMessage,
+        CancellationToken ct = default)
+    {
+        var pending = await _producerRepository.GetLatestDraftAwaitingPriceAsync(place.Id, TimeSpan.FromMinutes(15), ct);
+        if (pending is null)
+            return null;
+
+        if (!TryParsePriceReplyCentavos(userMessage, out var centavos))
+            return null;
+
+        var combinedTranscript = $"{pending.RawTranscript} | Precio: {userMessage.Trim()}";
+        var updated = await _producerRepository.UpdateDraftPriceAsync(pending.Id, centavos, combinedTranscript, ct);
+        if (updated is null)
+            return null;
+
+        var city = await _catalogRepository.GetCityByIdAsync(place.CityId, ct);
+        var today = _clock.TodayInTimezone(city?.Timezone ?? "America/La_Paz");
+
+        var preview = BuildPreviewText(
+            place.NameEs,
+            updated.ValidDate,
+            today,
+            updated.IsOpenToday,
+            updated.CapacityOverride,
+            updated.SpecialEs,
+            updated.SpecialEn,
+            updated.PriceCentavos,
+            updated.AvailableUntil,
+            updated.RawTranscript);
+
+        return new ProducerDraftOutcome(updated.Id, preview, IsDuplicate: false, IsAlreadyPublished: false);
+    }
+
+    public async Task<string?> BuildRegularPricePreviewAsync(Guid draftId, long chatId, CancellationToken ct = default)
+    {
+        var place = await _producerRepository.GetPlaceByTelegramChatIdAsync(chatId, ct);
+        var draft = await _producerRepository.GetDailyDraftAsync(draftId, ct);
+        if (place is null || draft is null || draft.PlaceId != place.Id || draft.Status != "draft")
+            return null;
+
+        var city = await _catalogRepository.GetCityByIdAsync(place.CityId, ct);
+        var today = _clock.TodayInTimezone(city?.Timezone ?? "America/La_Paz");
+
+        return BuildPreviewText(
+            place.NameEs,
+            draft.ValidDate,
+            today,
+            draft.IsOpenToday,
+            draft.CapacityOverride,
+            draft.SpecialEs,
+            draft.SpecialEn,
+            null,
+            draft.AvailableUntil,
+            draft.RawTranscript);
+    }
+
+    public static bool TryParsePriceReplyCentavos(string text, out int? priceCentavos)
+    {
+        priceCentavos = null;
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        var trimmed = text.Trim();
+        if (Regex.IsMatch(trimmed, @"\b(gratis|gratuito|gratuita|sin\s+costo|libre|free)\b", RegexOptions.IgnoreCase))
+        {
+            priceCentavos = 0;
+            return true;
+        }
+
+        // Only match concise price replies (e.g. "45", "45 bs", "cuesta 45.50 bolivianos", "son 35")
+        if (trimmed.Length > 60)
+            return false;
+
+        var match = Regex.Match(trimmed, @"^\s*(?:(?:bs\.?|bob|bolivianos?|a|cuesta|vale|son|precio)\s*:?\s*)*(\d+(?:[.,]\d{1,2})?)\s*(?:bs\.?|bob|bolivianos?|pesos?)?\s*$", RegexOptions.IgnoreCase);
+        if (!match.Success)
+            return false;
+
+        var numStr = match.Groups[1].Value.Replace(',', '.');
+        if (!decimal.TryParse(numStr, NumberStyles.Number, CultureInfo.InvariantCulture, out var bs) || bs < 0 || bs > 2000)
+            return false;
+
+        priceCentavos = (int)decimal.Round(bs * 100m, 0, MidpointRounding.AwayFromZero);
+        return true;
+    }
+
+    public static string BuildMissingPricePrompt(string placeNameEs, DateOnly targetDate, DateOnly today, string specialEs)
+    {
+        var whenLabel = FormatWhenLabel(targetDate, today);
+        return $"📝 Entendido para {placeNameEs} ({whenLabel}):\n🔥 Especial: {specialEs}\n\n❓ **Falta el precio por persona** (no quiero adivinarlo).\nEscríbeme cuánto costará en Bs (por ejemplo `45` o `45 Bs`), o toca uno de los botones:";
     }
 
     public static string FormatWhenLabel(DateOnly targetDate, DateOnly today)

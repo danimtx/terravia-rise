@@ -10,6 +10,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\TerraVia.Domain\TerraVia.Domain.csproj" />
     <ProjectReference Include="..\..\src\TerraVia.Application\TerraVia.Application.csproj" />
+    <ProjectReference Include="..\..\src\TerraVia.Infrastructure\TerraVia.Infrastructure.csproj" />
   </ItemGroup>
 
   <ItemGroup>

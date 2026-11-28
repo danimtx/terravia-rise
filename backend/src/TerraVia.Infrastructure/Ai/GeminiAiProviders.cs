@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Google.GenAI;
@@ -429,7 +430,7 @@ public sealed class GeminiProducerAssistant : IProducerAssistantAi
     public bool IsConfigured => _factory.IsConfigured;
 
     public Task<ProducerAssistantInterpretation> InterpretTextAsync(string text, Place place, DateOnly today, CancellationToken ct = default)
-        => InterpretContentAsync(new Content { Parts = [new Part { Text = BuildPrompt(place, text, today) }] }, ct);
+        => InterpretContentAsync(new Content { Parts = [new Part { Text = BuildPrompt(place, text, today) }] }, text, ct);
 
     public Task<ProducerAssistantInterpretation> InterpretVoiceOggAsync(byte[] oggBytes, Place place, DateOnly today, CancellationToken ct = default)
     {
@@ -441,10 +442,10 @@ public sealed class GeminiProducerAssistant : IProducerAssistantAi
                 new Part { InlineData = new Blob { MimeType = "audio/ogg", Data = oggBytes } }
             ]
         };
-        return InterpretContentAsync(content, ct);
+        return InterpretContentAsync(content, null, ct);
     }
 
-    private async Task<ProducerAssistantInterpretation> InterpretContentAsync(Content content, CancellationToken ct)
+    private async Task<ProducerAssistantInterpretation> InterpretContentAsync(Content content, string? originalText, CancellationToken ct)
     {
         var client = _factory.CreateClient();
         var schema = new
@@ -475,7 +476,7 @@ public sealed class GeminiProducerAssistant : IProducerAssistantAi
             contents: content,
             config: new GenerateContentConfig
             {
-                Temperature = 0.1,
+                Temperature = 0.0,
                 ThinkingConfig = GeminiItineraryPlanner.BuildThinkingConfig(_options.Value.Model),
                 ResponseMimeType = "application/json",
                 ResponseJsonSchema = schema
@@ -495,17 +496,60 @@ public sealed class GeminiProducerAssistant : IProducerAssistantAi
             until = parsedUntil;
         }
 
+        // Deterministic anti-hallucination guard: never allow LLM-invented prices, capacities, or closing times
+        var evidenceText = string.IsNullOrWhiteSpace(originalText) ? parsed.Transcript : $"{originalText} {parsed.Transcript}";
+        var safePriceCentavos = HasExplicitPriceMention(evidenceText) ? parsed.PriceCentavos : null;
+        var safeCapacityOverride = HasExplicitCapacityMention(evidenceText) ? parsed.CapacityOverride : null;
+        var safeUntil = HasExplicitTimeMention(evidenceText) ? until : null;
+
         return new ProducerAssistantInterpretation(
             parsed.Intent,
             Math.Clamp(parsed.AgendaDaysAhead, 1, 14),
             parsed.IsOpenToday,
-            parsed.CapacityOverride,
+            safeCapacityOverride,
             parsed.SpecialEs,
             parsed.SpecialEn,
-            parsed.PriceCentavos,
-            until,
+            safePriceCentavos,
+            safeUntil,
             parsed.Transcript,
             Math.Clamp(parsed.TargetDateOffsetDays, 0, 14));
+    }
+
+    public static bool HasExplicitTimeMention(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        return Regex.IsMatch(text, @"\b\d{1,2}:\d{2}\b") ||
+               Regex.IsMatch(text, @"\b\d{1,2}\s*(am|pm|a\.m\.|p\.m\.|hrs?|horas?)\b", RegexOptions.IgnoreCase) ||
+               Regex.IsMatch(text, @"\b((hasta|a)\s+las?\s+\d{1,2}|(hasta|a)\s+la\s+una|de\s+la\s+tarde|de\s+la\s+mañana|de\s+la\s+noche|mediod[ií]a|medianoche)\b", RegexOptions.IgnoreCase);
+    }
+
+    public static bool HasExplicitPriceMention(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        if (Regex.IsMatch(text, @"\b(gratis|gratuito|gratuita|sin\s+costo|free)\b", RegexOptions.IgnoreCase))
+            return true;
+
+        var cleaned = Regex.Replace(text, @"\b\d{1,2}:\d{2}\b", " ");
+        cleaned = Regex.Replace(cleaned, @"\b\d{1,2}/\d{1,2}\b", " ");
+        cleaned = Regex.Replace(cleaned, @"\b\d+\s*(personas?|pers|pax|cupos?|lugares?|espacios?|asientos?)\b", " ", RegexOptions.IgnoreCase);
+
+        return Regex.IsMatch(cleaned, @"\d") ||
+               Regex.IsMatch(cleaned, @"\b(diez|quince|veinte|veinticinco|treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa|cien|ciento)\b", RegexOptions.IgnoreCase);
+    }
+
+    public static bool HasExplicitCapacityMention(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        var cleaned = Regex.Replace(text, @"\b\d{1,2}:\d{2}\b", " ");
+        cleaned = Regex.Replace(cleaned, @"\b\d{1,2}/\d{1,2}\b", " ");
+        return Regex.IsMatch(cleaned, @"\d") ||
+               Regex.IsMatch(cleaned, @"\b(personas?|cupos?|pax|aforo|capacidad)\b", RegexOptions.IgnoreCase);
     }
 
     private static string BuildPrompt(Place place, string? text, DateOnly today)
@@ -514,7 +558,8 @@ public sealed class GeminiProducerAssistant : IProducerAssistantAi
                          $"Today's date is {today:yyyy-MM-dd} ({today.DayOfWeek}). " +
                          "Classify whether the host is asking about their reservation schedule ('query_agenda') or updating capacity/menu/status ('update_daily_status'). " +
                          "Set targetDateOffsetDays = 0 if the update applies to today (or no date is mentioned), 1 if it applies to tomorrow ('mañana'), or N (0..14) days from today if they mention another upcoming day (e.g. Sunday/lunes/etc.). " +
-                         "Convert prices mentioned in Bolivianos (Bs) into integer centavos (1 Bs = 100 centavos). Translate any special dish/experience into concise Spanish (specialEs) and English (specialEn).";
+                         "STRICT ANTI-HALLUCINATION RULE: NEVER invent, estimate, or use the venue's base price when the host did not explicitly state a price. If the host did NOT mention a price, you MUST return priceCentavos = null. If they did NOT mention a capacity limit, return capacityOverride = null. If they did NOT mention a closing hour, return availableUntil = null. " +
+                         "Only when a price in Bolivianos (Bs) IS explicitly stated, convert it into integer centavos (1 Bs = 100 centavos). Translate any special dish/experience into concise Spanish (specialEs) and English (specialEn).";
 
         return string.IsNullOrWhiteSpace(text)
             ? basePrompt + " Transcribe the attached OGG audio and extract the structured JSON."
