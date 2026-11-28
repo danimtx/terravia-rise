@@ -1,7 +1,10 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using TerraVia.Application.Catalog;
 using TerraVia.Application.Common;
 using TerraVia.Application.ProducerAssistant;
 using TerraVia.Application.Reservations;
+using TerraVia.Application.Routes;
 using TerraVia.Domain.Catalog;
 using TerraVia.Domain.Common;
 using TerraVia.Domain.Reservations;
@@ -401,6 +404,158 @@ public class RatingsAndTransportStatusTests
         public Task UpdateTelegramMessageIdAsync(Guid reservationId, long messageId, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<bool> ConfirmReservationIdempotentAsync(Guid reservationId, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<bool> RejectReservationAtomicAsync(Guid reservationId, Guid? replacedByPlaceId, CancellationToken ct = default) => throw new NotImplementedException();
-        public Task<int> ExpirePendingReservationsAsync(TimeSpan maxAge, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<ExpiredOrCancelledReservationInfo>> ExpirePendingReservationsAsync(TimeSpan maxAge, CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<ExpiredOrCancelledReservationInfo>>(Array.Empty<ExpiredOrCancelledReservationInfo>());
+
+        public List<ExpiredOrCancelledReservationInfo> Cancelled { get; } = new();
+
+        public Task<IReadOnlyList<ExpiredOrCancelledReservationInfo>> CancelActiveItineraryStopReservationsAsync(
+            Guid itineraryId, Guid placeId, string? subgroupLabel, Guid? replacedByPlaceId, CancellationToken ct = default)
+        {
+            var matched = _items.Values
+                .Where(r => r.ItineraryId == itineraryId && r.PlaceId == placeId && (r.Status is "pending" or "confirmed"))
+                .Select(r => new ExpiredOrCancelledReservationInfo(
+                    r.Id, r.PlaceId, "Viñedo Original", 12345L, 999L,
+                    r.VisitDate, r.ArrivalTime, r.DepartureTime, r.PartySize, r.SubgroupLabel))
+                .ToList();
+            Cancelled.AddRange(matched);
+            return Task.FromResult<IReadOnlyList<ExpiredOrCancelledReservationInfo>>(matched);
+        }
+    }
+
+    [Fact]
+    public async Task ExpirationAndManualStopChange_CancelPreviousReservationAndNotifyProducer()
+    {
+        Assert.Equal(15, new TelegramOptions().PendingReservationTimeoutMinutes);
+
+        var sessionId = Guid.NewGuid();
+        var oldPlace = new Place(
+            Guid.NewGuid(), "tarija", "don-benigno", "valle_concepcion",
+            "Viñedo Don Benigno", "Don Benigno Vineyard", "winery", "family", 14, "", "",
+            ["vino"], new LatLng(-21.6932, -64.6551), 3000, 60, AlwaysOpen, true, 12345L, null, Array.Empty<Guid>());
+
+        var newPlace = new Place(
+            Guid.NewGuid(), "tarija", "el-molino", "valle_concepcion",
+            "Viñedo El Molino", "El Molino Vineyard", "winery", "family", 14, "", "",
+            ["vino"], new LatLng(-21.6940, -64.6560), 2500, 60, AlwaysOpen, true, 54321L, null, Array.Empty<Guid>());
+
+        var itineraryId = Guid.NewGuid();
+        var stop = new ItineraryStopDto(
+            1, oldPlace.Id, oldPlace.Zone, oldPlace.NameEs, oldPlace.NameEn, oldPlace.Category, oldPlace.Scale,
+            14, 14, 4, null, new LatLngDto(-21.6932, -64.6551), new TimeOnly(10, 0), new TimeOnly(11, 0),
+            12000, new TransportLegDto("car", null, 0, 15, 0), "Original", "Original", ["vino"], null);
+
+        var dto = new ItineraryResponse(
+            itineraryId, "baseline", "tarija", new DateOnly(2026, 11, 28), 4, "independent", "tarija",
+            false, 0, null, null, [stop],
+            new ReturnTripDto("car", null, null, new TimeOnly(11, 0), null, 0),
+            new BudgetDto(30000, 0, 12000, 12000, 18000, 10000, 15000, 3000),
+            new GuaranteesDto(true, true, true, true),
+            [new LatLngDto(-21.5355, -64.7296), new LatLngDto(-21.6932, -64.6551)],
+            "Resumen", "Summary", new RouteMetricsDto(10, 0, 0, 0, 0, 0, null, 2, 0), Array.Empty<string>());
+
+        var req = new RouteRequest("tarija", new DateOnly(2026, 11, 28), new TimeOnly(9, 30), new TimeOnly(16, 0),
+            30000, 4, "independent", "tarija", "car", null, "es", null);
+
+        var activeRes = new Reservation(
+            Guid.NewGuid(), itineraryId, 1, oldPlace.Id, sessionId, null,
+            new DateOnly(2026, 11, 28), new TimeOnly(10, 0), new TimeOnly(11, 0),
+            4, null, "independent", "tarija", "es", null, "pending", null, false, 999L, null,
+            DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+
+        var resRepo = new FakeReservationRepository([activeRes]);
+        var notifier = new RecordingNotificationProvider();
+        var replanUc = new ReplanStopUseCase(
+            new FakeSingleItineraryRepository(new PersistedItinerary(itineraryId, sessionId, null, "tarija", "baseline", 0, req, dto)),
+            new FakeReplanCatalogRepository(Tarija, [oldPlace, newPlace]),
+            new DisabledPlannerAi(),
+            Options.Create(new RoutingOptions()),
+            Options.Create(new RankingOptions()),
+            NullLogger<ReplanStopUseCase>.Instance,
+            reservationService: null,
+            reservationRepository: resRepo,
+            notificationProvider: notifier);
+
+        var replanned = await replanUc.ExecuteAsync(
+            itineraryId,
+            new ReplanStopRequest(oldPlace.Id, null, "manual_change", AutoDispatchNotification: false),
+            sessionId);
+
+        Assert.Equal(newPlace.Id, replanned.ReplacementPlaceId);
+        Assert.Contains("Parada cambiada", replanned.BannerEs);
+        Assert.DoesNotContain("sin cupo", replanned.BannerEs);
+        Assert.Single(resRepo.Cancelled);
+        Assert.Single(notifier.CancelledNotifications);
+        Assert.Equal(12345L, notifier.CancelledNotifications[0].ProducerTelegramChatId);
+
+        // Producer tapping an expired reservation gets clear Spanish message
+        var expiredRes = MakeReservation(Guid.NewGuid(), oldPlace.Id, sessionId, "expired");
+        var decisionUc = new HandleProducerDecisionUseCase(
+            new FakeReservationRepository([expiredRes]),
+            new FakeReplanCatalogRepository(Tarija, [oldPlace]),
+            new FakeProducerRepository(),
+            replanUc,
+            NullLogger<HandleProducerDecisionUseCase>.Instance);
+
+        var decision = await decisionUc.ExecuteAsync(expiredRes.Id, accept: true, chatId: 12345L);
+        Assert.True(decision.AlreadyProcessed);
+        Assert.Contains("EXPIRADA", decision.UpdatedMessageText);
+    }
+
+    private sealed class RecordingNotificationProvider : INotificationProvider
+    {
+        public List<ExpiredOrCancelledReservationInfo> CancelledNotifications { get; } = new();
+        public List<ExpiredOrCancelledReservationInfo> ExpiredNotifications { get; } = new();
+
+        public Task<long?> SendReservationRequestAsync(long chatId, Reservation reservation, Place place, int effectiveMaxCapacity, int occupiedIfAccepted, CancellationToken ct = default)
+            => Task.FromResult<long?>(1001L);
+
+        public Task NotifyReservationExpiredAsync(ExpiredOrCancelledReservationInfo reservation, int timeoutMinutes, CancellationToken ct = default)
+        {
+            ExpiredNotifications.Add(reservation);
+            return Task.CompletedTask;
+        }
+
+        public Task NotifyReservationCancelledByVisitorAsync(ExpiredOrCancelledReservationInfo reservation, string? reason, CancellationToken ct = default)
+        {
+            CancelledNotifications.Add(reservation);
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class FakeSingleItineraryRepository(PersistedItinerary item) : IItineraryRepository
+    {
+        public Task SaveItineraryAsync(Guid? clientSessionId, Guid? authUserId, RouteRequest request, ItineraryResponse response, CancellationToken ct = default) => Task.CompletedTask;
+        public Task<PersistedItinerary?> GetItineraryAsync(Guid itineraryId, CancellationToken ct = default) => Task.FromResult<PersistedItinerary?>(item);
+        public Task<int> UpdateItineraryAfterReplanAsync(Guid itineraryId, ItineraryResponse updatedResponse, CancellationToken ct = default) => Task.FromResult(item.ReplanCount + 1);
+        public Task<IReadOnlySet<Guid>> GetRejectedPlaceIdsForItineraryAsync(Guid itineraryId, CancellationToken ct = default) => Task.FromResult<IReadOnlySet<Guid>>(new HashSet<Guid>());
+    }
+
+    private sealed class FakeReplanCatalogRepository(City city, IReadOnlyList<Place> places) : ICatalogRepository
+    {
+        public bool IsConfigured => true;
+        public Task<bool> PingDatabaseAsync(CancellationToken ct = default) => Task.FromResult(true);
+        public Task<IReadOnlyList<City>> GetActiveCitiesAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<City>>([city]);
+        public Task<City?> GetCityByIdAsync(string cityId, CancellationToken ct = default) => Task.FromResult<City?>(city);
+        public Task<CatalogLoadResult?> LoadCityCatalogAsync(string cityId, DateOnly date, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<Place>> GetActivePlacesAsync(string? cityId = null, CancellationToken ct = default) => Task.FromResult(places);
+        public Task<Place?> GetPlaceByIdAsync(Guid placeId, CancellationToken ct = default) => Task.FromResult(places.FirstOrDefault(p => p.Id == placeId));
+        public Task<IReadOnlyList<TransportLine>> GetTransportLinesByCityAsync(string cityId, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<TransportLine>>(Array.Empty<TransportLine>());
+        public Task<IReadOnlyList<DailySpecial>> GetDailyUpdatesByCityAndDateAsync(string cityId, DateOnly date, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<DailySpecial>>(Array.Empty<DailySpecial>());
+        public Task<IReadOnlyList<ExistingSlotReservation>> GetActiveReservationsByCityAndDateAsync(string cityId, DateOnly date, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<ExistingSlotReservation>>(Array.Empty<ExistingSlotReservation>());
+        public Task<IReadOnlyList<HybridMatchCandidate>> MatchPlacesHybridAsync(string cityId, float[]? queryEmbedding, int maxPricePerPersonCentavos, string mobility, int minUnitCapacity, int maxWalkMinutes, int limit, DateOnly visitDate, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<Guid>> GetSimilarPlacesAsync(Guid placeId, int limit = 5, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<Guid>>(Array.Empty<Guid>());
+        public Task<int> UpdatePlaceEmbeddingAsync(Guid placeId, float[] embedding, string modelName, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<InstitutionalStatRow>> GetInstitutionalStatsRowsAsync(string cityId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<DemoResetResult> ResetDemoStateAsync(bool clearItineraries, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<bool> UpdateTransportLineStatusAsync(string lineId, string serviceStatus, string? statusMessageEs, string? statusMessageEn, CancellationToken ct = default) => throw new NotImplementedException();
+    }
+
+    private sealed class DisabledPlannerAi : IItineraryPlannerAi
+    {
+        public bool IsConfigured => false;
+        public Task<AiSelectionResult> SelectStopsAsync(ValidatedRouteRequest request, IReadOnlyList<AiPlannerCandidate> topCandidates, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<(string ReasonEs, string ReasonEn)?> GenerateReplanReasonAsync(string previousPlaceNameEs, string previousPlaceNameEn, Place replacementPlace, TimeOnly arrivalTime, int savedCentavos, CancellationToken ct = default) => Task.FromResult<(string, string)?>(null);
+        public Task<RawLlmRouteResponse> GenerateRawLlmRouteAsync(ValidatedRouteRequest request, CancellationToken ct = default) => throw new NotImplementedException();
     }
 }

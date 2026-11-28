@@ -92,28 +92,48 @@ public sealed class TelegramPollingHostedService : BackgroundService
 public sealed class ReservationExpirationHostedService : BackgroundService
 {
     private readonly IServiceScopeFactory _scopeFactory;
+    private readonly IOptions<TelegramOptions> _options;
     private readonly ILogger<ReservationExpirationHostedService> _logger;
 
     public ReservationExpirationHostedService(
         IServiceScopeFactory scopeFactory,
+        IOptions<TelegramOptions> options,
         ILogger<ReservationExpirationHostedService> logger)
     {
         _scopeFactory = scopeFactory;
+        _options = options;
         _logger = logger;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(2));
+        var checkIntervalSeconds = Math.Clamp(_options.Value.ExpirationCheckIntervalSeconds, 15, 300);
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(checkIntervalSeconds));
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
             try
             {
+                var timeoutMinutes = Math.Max(1, _options.Value.PendingReservationTimeoutMinutes);
                 using var scope = _scopeFactory.CreateScope();
                 var repo = scope.ServiceProvider.GetRequiredService<IReservationRepository>();
-                var expired = await repo.ExpirePendingReservationsAsync(TimeSpan.FromMinutes(30), stoppingToken);
-                if (expired > 0)
-                    _logger.LogInformation("Expired {Count} stale pending reservations.", expired);
+                var notifier = scope.ServiceProvider.GetRequiredService<INotificationProvider>();
+
+                var expiredItems = await repo.ExpirePendingReservationsAsync(TimeSpan.FromMinutes(timeoutMinutes), stoppingToken);
+                if (expiredItems.Count == 0)
+                    continue;
+
+                _logger.LogInformation("Expired {Count} stale pending reservations after {TimeoutMinutes} min.", expiredItems.Count, timeoutMinutes);
+                foreach (var item in expiredItems)
+                {
+                    try
+                    {
+                        await notifier.NotifyReservationExpiredAsync(item, timeoutMinutes, stoppingToken);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Failed to notify producer of expired reservation {ReservationId}.", item.ReservationId);
+                    }
+                }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

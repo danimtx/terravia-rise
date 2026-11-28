@@ -26,7 +26,8 @@ public static class StopReplanner
         IReadOnlyList<ExistingSlotReservation> activeReservations,
         IReadOnlySet<Guid> previouslyRejectedPlaceIds,
         IReadOnlyList<Guid> similarPlaceIds,
-        RoutingConfig config)
+        RoutingConfig config,
+        string? reason = null)
     {
         var targetIndex = -1;
         for (var i = 0; i < itinerary.Stops.Count; i++)
@@ -156,8 +157,8 @@ public static class StopReplanner
 
             var newActivityCost = candidate.EffectivePricePerPersonCentavos(du) * oldStop.AssignedPartySize;
             var diffCentavos = oldStop.ActivityCostCentavos - newActivityCost;
-            var reasonEs = BuildReplacementReasonEs(oldStop, candidate, newArrival, diffCentavos);
-            var reasonEn = BuildReplacementReasonEn(oldStop, candidate, newArrival, diffCentavos);
+            var reasonEs = BuildReplacementReasonEs(oldStop, candidate, newArrival, diffCentavos, reason);
+            var reasonEn = BuildReplacementReasonEn(oldStop, candidate, newArrival, diffCentavos, reason);
 
             var replacementStop = oldStop with
             {
@@ -201,8 +202,7 @@ public static class StopReplanner
             var subPrefixEs = oldStop.SubgroupLabel is not null ? $"Subgrupo {oldStop.SubgroupLabel} reasignado" : "Parada reasignada";
             var subPrefixEn = oldStop.SubgroupLabel is not null ? $"Subgroup {oldStop.SubgroupLabel} reassigned" : "Stop reassigned";
 
-            var bannerEs = $"{oldStop.NameEs} sin cupo → {subPrefixEs} a {candidate.NameEs} ({timeRange}, cupo verificado).";
-            var bannerEn = $"{oldStop.NameEn} full → {subPrefixEn} to {candidate.NameEn} ({timeRange}, verified capacity).";
+            var (bannerEs, bannerEn) = BuildReplacementBanners(oldStop, candidate, subPrefixEs, subPrefixEn, timeRange, reason);
 
             var updatedItinerary = itinerary with
             {
@@ -254,23 +254,65 @@ public static class StopReplanner
         return stops[targetIndex + 1].ArrivalTime;
     }
 
-    private static string BuildReplacementReasonEs(PlannedStop oldStop, Place candidate, TimeOnly arrival, int savedCentavos)
+    private static (string BannerEs, string BannerEn) BuildReplacementBanners(
+        PlannedStop oldStop,
+        Place candidate,
+        string subPrefixEs,
+        string subPrefixEn,
+        string timeRange,
+        string? reason)
     {
-        if (savedCentavos > 0)
+        if (string.Equals(reason, "manual_change", StringComparison.OrdinalIgnoreCase))
         {
-            var bs = savedCentavos / 100m;
-            return $"Reasignado tras falta de cupo en {oldStop.NameEs}, manteniendo horario {arrival:HH\\:mm} y ahorrando Bs {bs:0.##}.";
+            return (
+                $"Parada cambiada: {oldStop.NameEs} → {candidate.NameEs} ({timeRange}, cupo verificado).",
+                $"Stop changed: {oldStop.NameEn} → {candidate.NameEn} ({timeRange}, verified capacity).");
         }
-        return $"Reasignado tras falta de cupo en {oldStop.NameEs}, manteniendo horario {arrival:HH\\:mm} con cupo verificado en {candidate.Zone}.";
+
+        if (string.Equals(reason, "expired", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(reason, "timeout", StringComparison.OrdinalIgnoreCase))
+        {
+            return (
+                $"{oldStop.NameEs} sin respuesta → {subPrefixEs} a {candidate.NameEs} ({timeRange}, cupo verificado).",
+                $"{oldStop.NameEn} did not respond → {subPrefixEn} to {candidate.NameEn} ({timeRange}, verified capacity).");
+        }
+
+        return (
+            $"{oldStop.NameEs} sin cupo → {subPrefixEs} a {candidate.NameEs} ({timeRange}, cupo verificado).",
+            $"{oldStop.NameEn} full → {subPrefixEn} to {candidate.NameEn} ({timeRange}, verified capacity).");
     }
 
-    private static string BuildReplacementReasonEn(PlannedStop oldStop, Place candidate, TimeOnly arrival, int savedCentavos)
+    private static string BuildReplacementReasonEs(PlannedStop oldStop, Place candidate, TimeOnly arrival, int savedCentavos, string? reason)
     {
+        var prefix = reason?.ToLowerInvariant() switch
+        {
+            "manual_change" => $"Cambiado desde {oldStop.NameEs}",
+            "expired" or "timeout" => $"Reasignado al expirar la espera en {oldStop.NameEs}",
+            _ => $"Reasignado tras falta de cupo en {oldStop.NameEs}"
+        };
+
         if (savedCentavos > 0)
         {
             var bs = savedCentavos / 100m;
-            return $"Reassigned after {oldStop.NameEn} had no capacity, keeping {arrival:HH\\:mm} schedule and saving Bs {bs:0.##}.";
+            return $"{prefix}, manteniendo horario {arrival:HH\\:mm} y ahorrando Bs {bs:0.##}.";
         }
-        return $"Reassigned after {oldStop.NameEn} had no capacity, keeping {arrival:HH\\:mm} schedule with verified capacity in {candidate.Zone}.";
+        return $"{prefix}, manteniendo horario {arrival:HH\\:mm} con cupo verificado en {candidate.Zone}.";
+    }
+
+    private static string BuildReplacementReasonEn(PlannedStop oldStop, Place candidate, TimeOnly arrival, int savedCentavos, string? reason)
+    {
+        var prefix = reason?.ToLowerInvariant() switch
+        {
+            "manual_change" => $"Changed from {oldStop.NameEn}",
+            "expired" or "timeout" => $"Reassigned after no response from {oldStop.NameEn}",
+            _ => $"Reassigned after {oldStop.NameEn} had no capacity"
+        };
+
+        if (savedCentavos > 0)
+        {
+            var bs = savedCentavos / 100m;
+            return $"{prefix}, keeping {arrival:HH\\:mm} schedule and saving Bs {bs:0.##}.";
+        }
+        return $"{prefix}, keeping {arrival:HH\\:mm} schedule with verified capacity in {candidate.Zone}.";
     }
 }

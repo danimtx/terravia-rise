@@ -29,6 +29,8 @@ public sealed class TelegramOptions
     public string Mode { get; set; } = "polling";
     public string WebhookSecret { get; set; } = string.Empty;
     public string PublicWebhookUrl { get; set; } = string.Empty;
+    public int PendingReservationTimeoutMinutes { get; set; } = 15;
+    public int ExpirationCheckIntervalSeconds { get; set; } = 60;
 }
 
 public sealed class RankingOptions

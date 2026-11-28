@@ -132,7 +132,7 @@ public sealed class ItineraryRepository : IItineraryRepository
         const string sql = """
             SELECT DISTINCT place_id
             FROM public.reservations
-            WHERE itinerary_id = @ItineraryId AND status = 'rejected';
+            WHERE itinerary_id = @ItineraryId AND status IN ('rejected', 'cancelled', 'expired');
             """;
         var ids = await conn.QueryAsync<Guid>(
             new CommandDefinition(sql, new { ItineraryId = itineraryId }, cancellationToken: ct));

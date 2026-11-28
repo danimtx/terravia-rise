@@ -19,7 +19,8 @@ public sealed record ReservationDto(
     Guid? ReplacedByPlaceId,
     bool? NotificationSent,
     DateTimeOffset? ProducerRespondedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    DateTimeOffset? ExpiresAt = null);
 
 public sealed record ItineraryReservationSummaryDto(
     Guid ReservationId,
@@ -31,7 +32,8 @@ public sealed record ItineraryReservationSummaryDto(
     TimeOnly DepartureTime,
     string Status,
     Guid? ReplacedByPlaceId,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    DateTimeOffset? ExpiresAt = null);
 
 public sealed record ItineraryReservationsResponse(
     Guid ItineraryId,

@@ -41,7 +41,16 @@ public interface IReservationRepository
         Guid? replacedByPlaceId,
         CancellationToken ct = default);
 
-    Task<int> ExpirePendingReservationsAsync(TimeSpan maxAge, CancellationToken ct = default);
+    Task<IReadOnlyList<ExpiredOrCancelledReservationInfo>> ExpirePendingReservationsAsync(
+        TimeSpan maxAge,
+        CancellationToken ct = default);
+
+    Task<IReadOnlyList<ExpiredOrCancelledReservationInfo>> CancelActiveItineraryStopReservationsAsync(
+        Guid itineraryId,
+        Guid placeId,
+        string? subgroupLabel,
+        Guid? replacedByPlaceId,
+        CancellationToken ct = default);
 
     Task<(double NewRatingAvg, int NewRatingCount)> InsertPlaceRatingAsync(
         Guid placeId,
@@ -52,6 +61,18 @@ public interface IReservationRepository
         CancellationToken ct = default);
 }
 
+public sealed record ExpiredOrCancelledReservationInfo(
+    Guid ReservationId,
+    Guid PlaceId,
+    string PlaceNameEs,
+    long? ProducerTelegramChatId,
+    long? TelegramMessageId,
+    DateOnly VisitDate,
+    TimeOnly ArrivalTime,
+    TimeOnly DepartureTime,
+    int PartySize,
+    string? SubgroupLabel);
+
 public interface INotificationProvider
 {
     Task<long?> SendReservationRequestAsync(
@@ -60,6 +81,16 @@ public interface INotificationProvider
         Place place,
         int effectiveMaxCapacity,
         int occupiedIfAccepted,
+        CancellationToken ct = default);
+
+    Task NotifyReservationExpiredAsync(
+        ExpiredOrCancelledReservationInfo reservation,
+        int timeoutMinutes,
+        CancellationToken ct = default);
+
+    Task NotifyReservationCancelledByVisitorAsync(
+        ExpiredOrCancelledReservationInfo reservation,
+        string? reason,
         CancellationToken ct = default);
 }
 

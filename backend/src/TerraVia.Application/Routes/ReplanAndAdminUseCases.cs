@@ -34,6 +34,8 @@ public sealed class ReplanStopUseCase : IReplanStopUseCase
     private readonly ICatalogRepository _catalogRepository;
     private readonly IItineraryPlannerAi _plannerAi;
     private readonly IReservationService? _reservationService;
+    private readonly IReservationRepository? _reservationRepository;
+    private readonly INotificationProvider? _notificationProvider;
     private readonly IOptions<RoutingOptions> _routingOptions;
     private readonly IOptions<RankingOptions> _rankingOptions;
     private readonly ILogger<ReplanStopUseCase> _logger;
@@ -45,7 +47,9 @@ public sealed class ReplanStopUseCase : IReplanStopUseCase
         IOptions<RoutingOptions> routingOptions,
         IOptions<RankingOptions> rankingOptions,
         ILogger<ReplanStopUseCase> logger,
-        IReservationService? reservationService = null)
+        IReservationService? reservationService = null,
+        IReservationRepository? reservationRepository = null,
+        INotificationProvider? notificationProvider = null)
     {
         _itineraryRepository = itineraryRepository;
         _catalogRepository = catalogRepository;
@@ -54,6 +58,8 @@ public sealed class ReplanStopUseCase : IReplanStopUseCase
         _rankingOptions = rankingOptions;
         _logger = logger;
         _reservationService = reservationService;
+        _reservationRepository = reservationRepository;
+        _notificationProvider = notificationProvider;
     }
 
     public async Task<ReplanStopResponse> ExecuteAsync(
@@ -95,7 +101,8 @@ public sealed class ReplanStopUseCase : IReplanStopUseCase
             activeReservations,
             previouslyRejected,
             similarIds,
-            config);
+            config,
+            request.Reason);
 
         var updatedStops = outcome.UpdatedItinerary.Stops.ToList();
         var stopIdx = updatedStops.FindIndex(s => s.PlaceId == outcome.ReplacementPlace.Id);
@@ -138,27 +145,67 @@ public sealed class ReplanStopUseCase : IReplanStopUseCase
         var persistedReplanCount = await _itineraryRepository.UpdateItineraryAfterReplanAsync(itineraryId, updatedDto, ct);
         updatedDto = updatedDto with { ReplanCount = persistedReplanCount };
 
-        Guid? newReservationId = null;
-        if (request.AutoDispatchNotification && clientSessionId.HasValue && _reservationService is not null && stopIdx >= 0)
+        // When triggered from the app ("Cambiar parada" / expired / manual_change), cancel any active reservation
+        // on the replaced stop and notify the previous host on Telegram so they don't keep waiting.
+        if (!string.Equals(request.Reason, "producer_rejected", StringComparison.OrdinalIgnoreCase) &&
+            _reservationRepository is not null)
         {
-            var newStop = updatedDto.Stops[stopIdx];
-            var created = await _reservationService.CreateSingleReservationAsync(
-                new CreateReservationRequest(
-                    newStop.PlaceId,
-                    itineraryId,
-                    newStop.Order,
-                    newStop.SubgroupLabel,
-                    updatedDto.Date,
-                    newStop.ArrivalTime,
-                    newStop.AssignedPartySize,
-                    updatedDto.GroupType,
-                    updatedDto.OriginRegion,
-                    persisted.Request.Language,
-                    request.Reason),
-                clientSessionId.Value,
-                persisted.AuthUserId,
+            var cancelled = await _reservationRepository.CancelActiveItineraryStopReservationsAsync(
+                itineraryId,
+                request.RejectedPlaceId,
+                request.SubgroupLabel,
+                outcome.ReplacementPlace.Id,
                 ct);
-            newReservationId = created.ReservationId;
+
+            if (_notificationProvider is not null)
+            {
+                foreach (var item in cancelled)
+                {
+                    try
+                    {
+                        await _notificationProvider.NotifyReservationCancelledByVisitorAsync(item, request.Reason, ct);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Failed to notify previous producer of cancelled reservation {ReservationId}.", item.ReservationId);
+                    }
+                }
+            }
+        }
+
+        Guid? newReservationId = null;
+        if (request.AutoDispatchNotification &&
+            clientSessionId.HasValue &&
+            _reservationService is not null &&
+            stopIdx >= 0 &&
+            outcome.ReplacementPlace.AcceptsReservations &&
+            outcome.ReplacementPlace.ProducerTelegramChatId.HasValue)
+        {
+            try
+            {
+                var newStop = updatedDto.Stops[stopIdx];
+                var created = await _reservationService.CreateSingleReservationAsync(
+                    new CreateReservationRequest(
+                        newStop.PlaceId,
+                        itineraryId,
+                        newStop.Order,
+                        newStop.SubgroupLabel,
+                        updatedDto.Date,
+                        newStop.ArrivalTime,
+                        newStop.AssignedPartySize,
+                        updatedDto.GroupType,
+                        updatedDto.OriginRegion,
+                        persisted.Request.Language,
+                        request.Reason),
+                    clientSessionId.Value,
+                    persisted.AuthUserId,
+                    ct);
+                newReservationId = created.ReservationId;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Auto-dispatch reservation failed after replan for place {PlaceId}; replan preserved.", outcome.ReplacementPlace.Id);
+            }
         }
 
         return new ReplanStopResponse(

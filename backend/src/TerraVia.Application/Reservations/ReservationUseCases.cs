@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using TerraVia.Application.Catalog;
 using TerraVia.Application.Common;
 using TerraVia.Application.ProducerAssistant;
@@ -12,10 +13,14 @@ namespace TerraVia.Application.Reservations;
 public sealed class GetReservationStatusUseCase
 {
     private readonly IReservationRepository _reservationRepository;
+    private readonly int _timeoutMinutes;
 
-    public GetReservationStatusUseCase(IReservationRepository reservationRepository)
+    public GetReservationStatusUseCase(
+        IReservationRepository reservationRepository,
+        IOptions<TelegramOptions>? telegramOptions = null)
     {
         _reservationRepository = reservationRepository;
+        _timeoutMinutes = Math.Max(1, telegramOptions?.Value.PendingReservationTimeoutMinutes ?? 15);
     }
 
     public async Task<ReservationDto> ExecuteAsync(Guid reservationId, Guid clientSessionId, CancellationToken ct = default)
@@ -41,7 +46,8 @@ public sealed class GetReservationStatusUseCase
             r.ReplacedByPlaceId,
             null,
             r.ProducerRespondedAt,
-            r.UpdatedAt);
+            r.UpdatedAt,
+            r.Status == "pending" ? r.CreatedAt.AddMinutes(_timeoutMinutes) : null);
     }
 }
 
@@ -49,13 +55,16 @@ public sealed class GetItineraryReservationsUseCase
 {
     private readonly IItineraryRepository _itineraryRepository;
     private readonly IReservationRepository _reservationRepository;
+    private readonly int _timeoutMinutes;
 
     public GetItineraryReservationsUseCase(
         IItineraryRepository itineraryRepository,
-        IReservationRepository reservationRepository)
+        IReservationRepository reservationRepository,
+        IOptions<TelegramOptions>? telegramOptions = null)
     {
         _itineraryRepository = itineraryRepository;
         _reservationRepository = reservationRepository;
+        _timeoutMinutes = Math.Max(1, telegramOptions?.Value.PendingReservationTimeoutMinutes ?? 15);
     }
 
     public async Task<ItineraryReservationsResponse> ExecuteAsync(
@@ -82,7 +91,8 @@ public sealed class GetItineraryReservationsUseCase
                 r.DepartureTime,
                 r.Status,
                 r.ReplacedByPlaceId,
-                r.UpdatedAt))
+                r.UpdatedAt,
+                r.Status == "pending" ? r.CreatedAt.AddMinutes(_timeoutMinutes) : null))
             .ToList();
 
         return new ItineraryReservationsResponse(itineraryId, itinerary.ReplanCount, mine);
@@ -95,17 +105,20 @@ public sealed class CreateReservationUseCase : IReservationService
     private readonly IReservationRepository _reservationRepository;
     private readonly INotificationProvider _notificationProvider;
     private readonly IClock _clock;
+    private readonly int _timeoutMinutes;
 
     public CreateReservationUseCase(
         ICatalogRepository catalogRepository,
         IReservationRepository reservationRepository,
         INotificationProvider notificationProvider,
-        IClock clock)
+        IClock clock,
+        IOptions<TelegramOptions>? telegramOptions = null)
     {
         _catalogRepository = catalogRepository;
         _reservationRepository = reservationRepository;
         _notificationProvider = notificationProvider;
         _clock = clock;
+        _timeoutMinutes = Math.Max(1, telegramOptions?.Value.PendingReservationTimeoutMinutes ?? 15);
     }
 
     public async Task<ReservationDto> CreateSingleReservationAsync(
@@ -208,7 +221,8 @@ public sealed class CreateReservationUseCase : IReservationService
             created.ReplacedByPlaceId,
             msgId.HasValue,
             created.ProducerRespondedAt,
-            created.UpdatedAt);
+            created.UpdatedAt,
+            created.Status == "pending" ? created.CreatedAt.AddMinutes(_timeoutMinutes) : null);
     }
 }
 
@@ -417,7 +431,14 @@ public sealed class HandleProducerDecisionUseCase
 
         if (reservation.Status != "pending")
         {
-            var statusLabel = reservation.Status == "confirmed" ? "✅ YA CONFIRMADA" : $"ℹ️ YA PROCESADA ({reservation.Status})";
+            var statusLabel = reservation.Status switch
+            {
+                "confirmed" => "✅ YA CONFIRMADA",
+                "expired" => "⌛ EXPIRADA (pasaron 15 min sin respuesta — ya fue cancelada)",
+                "cancelled" => "🚫 CANCELADA (el visitante cambió esta parada)",
+                "rejected" => "❌ YA RECHAZADA",
+                _ => $"ℹ️ YA PROCESADA ({reservation.Status})"
+            };
             return new ProducerDecisionOutcome(true, $"{statusLabel} — {place.NameEs} ({reservation.VisitDate:dd/MM} {reservation.ArrivalTime:HH\\:mm})", "Ya procesada");
         }
 

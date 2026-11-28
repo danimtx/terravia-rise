@@ -289,20 +289,79 @@ public sealed class ReservationRepository : IReservationRepository
         return rows > 0;
     }
 
-    public async Task<int> ExpirePendingReservationsAsync(TimeSpan maxAge, CancellationToken ct = default)
+    public async Task<IReadOnlyList<ExpiredOrCancelledReservationInfo>> ExpirePendingReservationsAsync(
+        TimeSpan maxAge,
+        CancellationToken ct = default)
     {
         await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
         const string sql = """
-            UPDATE public.reservations
+            UPDATE public.reservations r
             SET status = 'expired'
-            WHERE status = 'pending'
-              AND is_seed_history = false
-              AND created_at < (now() - @CutoffInterval);
+            FROM public.places p
+            WHERE p.id = r.place_id
+              AND r.status = 'pending'
+              AND r.is_seed_history = false
+              AND r.created_at < (now() - @CutoffInterval)
+            RETURNING
+              r.id AS reservation_id,
+              r.place_id,
+              p.name_es AS place_name_es,
+              p.producer_telegram_chat_id,
+              r.telegram_message_id,
+              r.visit_date,
+              r.arrival_time,
+              r.departure_time,
+              r.party_size,
+              r.subgroup_label;
             """;
-        return await conn.ExecuteAsync(new CommandDefinition(
+        var rows = await conn.QueryAsync<ExpiredOrCancelledReservationInfo>(new CommandDefinition(
             sql,
             new { CutoffInterval = maxAge },
             cancellationToken: ct));
+        return rows.ToList();
+    }
+
+    public async Task<IReadOnlyList<ExpiredOrCancelledReservationInfo>> CancelActiveItineraryStopReservationsAsync(
+        Guid itineraryId,
+        Guid placeId,
+        string? subgroupLabel,
+        Guid? replacedByPlaceId,
+        CancellationToken ct = default)
+    {
+        await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
+        const string sql = """
+            UPDATE public.reservations r
+            SET status = 'cancelled',
+                replaced_by_place_id = COALESCE(@ReplacedByPlaceId, r.replaced_by_place_id)
+            FROM public.places p
+            WHERE p.id = r.place_id
+              AND r.itinerary_id = @ItineraryId
+              AND r.place_id = @PlaceId
+              AND (@SubgroupLabel IS NULL OR r.subgroup_label = @SubgroupLabel)
+              AND r.status IN ('pending', 'confirmed')
+            RETURNING
+              r.id AS reservation_id,
+              r.place_id,
+              p.name_es AS place_name_es,
+              p.producer_telegram_chat_id,
+              r.telegram_message_id,
+              r.visit_date,
+              r.arrival_time,
+              r.departure_time,
+              r.party_size,
+              r.subgroup_label;
+            """;
+        var rows = await conn.QueryAsync<ExpiredOrCancelledReservationInfo>(new CommandDefinition(
+            sql,
+            new
+            {
+                ItineraryId = itineraryId,
+                PlaceId = placeId,
+                SubgroupLabel = subgroupLabel,
+                ReplacedByPlaceId = replacedByPlaceId
+            },
+            cancellationToken: ct));
+        return rows.ToList();
     }
 
     public async Task<(double NewRatingAvg, int NewRatingCount)> InsertPlaceRatingAsync(
