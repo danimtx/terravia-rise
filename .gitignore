@@ -1,2 +1,9 @@
 .agents/
 docs/
+**/bin/
+**/obj/
+.vs/
+*.user
+.env
+backend/.env
+
