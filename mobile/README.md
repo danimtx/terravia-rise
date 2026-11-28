@@ -31,8 +31,8 @@ flutter run \
   --dart-define=SUPABASE_URL=https://<project_ref>.supabase.co \
   --dart-define=SUPABASE_PUBLISHABLE_KEY=sb_publishable_<key>
 
-# Respaldo Web instantáneo (Chrome)
-flutter run -d chrome \
+# Respaldo Web instantáneo (Chrome) — usa --profile si Windows/Antivirus bloquea el debug WebSocket (AppConnectionException)
+flutter run -d chrome --profile \
   --dart-define=API_BASE_URL=https://terravia-rise-api.onrender.com \
   --dart-define=SUPABASE_URL=https://<project_ref>.supabase.co \
   --dart-define=SUPABASE_PUBLISHABLE_KEY=sb_publishable_<key>

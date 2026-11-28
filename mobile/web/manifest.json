@@ -1,11 +1,11 @@
 {
-    "name": "terravia_mobile",
-    "short_name": "terravia_mobile",
+    "name": "TerraVia",
+    "short_name": "TerraVia",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#F8F8FB",
+    "theme_color": "#17171B",
+    "description": "TerraVia — Rutas rurales coordinadas y turismo comunitario en Bolivia",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [
