@@ -105,25 +105,46 @@ class CatalogController extends Notifier<CatalogState> {
     );
   }
 
+  /// Current date in Bolivia (`America/La_Paz`, fixed UTC-4 with no DST).
+  static String todayLaPazIso([DateTime? nowUtc]) {
+    final laPaz = (nowUtc ?? DateTime.now().toUtc()).subtract(
+      const Duration(hours: 4),
+    );
+    return '${laPaz.year.toString().padLeft(4, '0')}-'
+        '${laPaz.month.toString().padLeft(2, '0')}-'
+        '${laPaz.day.toString().padLeft(2, '0')}';
+  }
+
+  /// Applies a single Realtime `place_daily_updates` row to memory & local cache
+  /// only when it belongs to the active city AND matches today in `America/La_Paz`.
+  void applyRealtimeDailyUpdate(
+    DailyUpdateDto update, {
+    DateTime? nowUtc,
+  }) {
+    final current = state.catalog;
+    if (current == null) return;
+    final belongsToCity = current.places.any((p) => p.id == update.placeId);
+    if (!belongsToCity) return;
+
+    // Ignore updates scheduled for future/past dates (e.g. tomorrow) on today's map.
+    final todayIso = todayLaPazIso(nowUtc);
+    if (update.validDate.isNotEmpty && update.validDate != todayIso) return;
+
+    final nextUpdates = [
+      for (final existing in current.dailyUpdates)
+        if (existing.placeId != update.placeId) existing,
+      update,
+    ];
+    final updatedCatalog = current.copyWith(dailyUpdates: nextUpdates);
+    state = state.copyWith(catalog: updatedCatalog);
+    // Persist immediately so live updates survive airplane mode.
+    ref.read(localCacheStoreProvider).saveCatalog(updatedCatalog);
+  }
+
   void _listenToDailyUpdates() {
     _dailySub?.cancel();
     final realtime = ref.read(realtimeServiceProvider);
-    _dailySub = realtime.dailyUpdatesStream.listen((update) {
-      final current = state.catalog;
-      if (current == null) return;
-      final belongsToCity = current.places.any((p) => p.id == update.placeId);
-      if (!belongsToCity) return;
-
-      final nextUpdates = [
-        for (final existing in current.dailyUpdates)
-          if (existing.placeId != update.placeId) existing,
-        update,
-      ];
-      final updatedCatalog = current.copyWith(dailyUpdates: nextUpdates);
-      state = state.copyWith(catalog: updatedCatalog);
-      // Persist immediately so live updates survive airplane mode.
-      ref.read(localCacheStoreProvider).saveCatalog(updatedCatalog);
-    });
+    _dailySub = realtime.dailyUpdatesStream.listen(applyRealtimeDailyUpdate);
   }
 
   Future<void> refresh() async {

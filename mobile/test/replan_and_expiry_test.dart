@@ -10,6 +10,7 @@ import 'package:terravia_mobile/core/state/app_settings_controller.dart';
 import 'package:terravia_mobile/core/storage/local_cache_store.dart';
 import 'package:terravia_mobile/core/theme/terravia_theme.dart';
 import 'package:terravia_mobile/features/builder/widgets/xray_comparison_sheet.dart';
+import 'package:terravia_mobile/features/explore/catalog_controller.dart';
 import 'package:terravia_mobile/features/itinerary/active_itinerary_screen.dart';
 import 'package:terravia_mobile/features/itinerary/itinerary_controller.dart';
 import 'package:terravia_mobile/features/itinerary/widgets/assistant_message_card.dart';
@@ -1115,6 +1116,139 @@ void main() {
       expect(find.text('Listo para confirmar'), findsNothing);
       // Bottom CTA says Avisar de mi recorrido (1 lugar)
       expect(find.text('Avisar de mi recorrido (1 lugar)'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  });
+
+  group('Daily Updates & Flash Offers (3 synced channels)', () {
+    test('Realtime place_daily_updates applies today (America/La_Paz) and ignores tomorrow', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final cache = LocalCacheStore(prefs);
+      await cache.saveCatalog(_sampleCatalog(), etag: '"v1"');
+
+      final api = _ReplanFakeApiClient();
+      final container = ProviderContainer(
+        overrides: [
+          localCacheStoreProvider.overrideWithValue(cache),
+          terraViaApiClientProvider.overrideWithValue(api),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      // Read provider to hydrate from cache
+      container.read(catalogProvider);
+      final fixedUtc = DateTime.utc(2026, 11, 28, 20, 0); // 16:00 America/La_Paz
+      expect(CatalogController.todayLaPazIso(fixedUtc), '2026-11-28');
+
+      // Tomorrow's scheduled update must be ignored on today's map
+      final tomorrowUpdate = DailyUpdateDto.fromRealtimeRecord({
+        'id': 'du-tomorrow',
+        'place_id': _placeOldId,
+        'valid_date': '2026-11-29',
+        'is_open_today': true,
+        'special_es': 'Novedad de mañana',
+        'price_centavos': 3000,
+      });
+      container
+          .read(catalogProvider.notifier)
+          .applyRealtimeDailyUpdate(tomorrowUpdate, nowUtc: fixedUtc);
+      expect(
+        container.read(catalogProvider).catalog?.dailyUpdateForPlace(_placeOldId),
+        isNull,
+      );
+
+      // Today's update ("Humintas artesanales") is applied live and persisted
+      final todayUpdate = DailyUpdateDto.fromRealtimeRecord({
+        'id': 'du-today',
+        'place_id': _placeOldId,
+        'valid_date': '2026-11-28',
+        'is_open_today': true,
+        'capacity_override': 10,
+        'special_es': 'Hoy ofrecemos humintas artesanales recién hechas',
+        'special_en': 'Fresh artisanal humintas today',
+        'price_centavos': 0,
+        'available_until': '17:00:00',
+      });
+      container
+          .read(catalogProvider.notifier)
+          .applyRealtimeDailyUpdate(todayUpdate, nowUtc: fixedUtc);
+
+      final applied = container
+          .read(catalogProvider)
+          .catalog
+          ?.dailyUpdateForPlace(_placeOldId);
+      expect(applied, isNotNull);
+      expect(applied!.specialEs, 'Hoy ofrecemos humintas artesanales recién hechas');
+      expect(applied.capacityOverride, 10);
+      expect(applied.priceCentavos, 0);
+      expect(applied.availableUntil, '17:00');
+      expect(applied.isFlashOffer, isTrue);
+    });
+
+    testWidgets('ActiveItineraryScreen renders full stop.dailySpecial with price and availableUntil', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final cache = LocalCacheStore(prefs);
+
+      const stopWithSpecial = ItineraryStopDto(
+        order: 1,
+        placeId: _placeOldId,
+        zone: 'valle_concepcion',
+        nameEs: 'Viñedo Don Benigno',
+        nameEn: 'Don Benigno Vineyard',
+        category: 'winery',
+        scale: 'family',
+        maxCapacity: 14,
+        availableSpotsAtArrival: 14,
+        assignedPartySize: 4,
+        location: LatLngDto(lat: -21.6945, lng: -64.6430),
+        arrivalTime: '10:30',
+        departureTime: '11:30',
+        activityCostCentavos: 10000,
+        transportToHere: TransportLegDto(
+          mode: 'transit',
+          costCentavos: 2800,
+          durationMin: 25,
+          walkMin: 5,
+        ),
+        reasonEs: 'Bodega artesanal.',
+        reasonEn: 'Artisanal winery.',
+        matchedIntentTags: ['vino_patero'],
+        dailySpecial: DailySpecialSummaryDto(
+          specialEs: 'Humintas artesanales',
+          specialEn: 'Artisanal humintas',
+          priceCentavos: 2500,
+          availableUntil: '17:00',
+        ),
+      );
+
+      await cache.saveActiveItinerary(_sampleItinerary(stops: [stopWithSpecial]));
+
+      final api = _ReplanFakeApiClient();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            localCacheStoreProvider.overrideWithValue(cache),
+            terraViaApiClientProvider.overrideWithValue(api),
+            streetRoutingServiceProvider.overrideWithValue(_FakeStreetRouting()),
+          ],
+          child: MaterialApp(
+            theme: TerraViaTheme.buildTheme(),
+            home: const ActiveItineraryScreen(),
+          ),
+        ),
+      );
+
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(
+        find.text('Especial hoy: Humintas artesanales · Bs 25 · Hasta las 17:00'),
+        findsOneWidget,
+      );
 
       await tester.pumpWidget(const SizedBox.shrink());
     });

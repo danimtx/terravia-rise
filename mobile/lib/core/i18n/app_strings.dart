@@ -50,6 +50,20 @@ final class AppStrings {
   String get expressRoutePill => pick('2.5 h', '2.5 h');
   String get flashDealsTitle => pick('Ofertas por tiempo limitado', 'Limited-time farm offers');
   String get todayOnFarm => pick('Hoy en la finca', 'Today on the farm');
+  String get freeLabel => pick('Gratis', 'Free');
+  String formatDailySpecialBanner({
+    required String specialText,
+    String? priceLabel,
+    String? availableUntil,
+  }) {
+    final parts = <String>[
+      pick('Especial hoy: $specialText', "Today's special: $specialText"),
+      if (priceLabel != null && priceLabel.isNotEmpty) priceLabel,
+      if (availableUntil != null && availableUntil.isNotEmpty)
+        availableUntilLabel(availableUntil),
+    ];
+    return parts.join(' · ');
+  }
   String get recommendedTitle => pick('Dónde va la gente', 'Where travelers go');
   String get recommendedSubtitle => pick(
         'Bodegas artesanales y comida casera verificadas',

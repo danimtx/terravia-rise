@@ -255,6 +255,33 @@ class _SubgroupUnitCard extends StatelessWidget {
               ),
             ),
           ],
+          if (stop.dailySpecial != null &&
+              strings.pickNullable(
+                    stop.dailySpecial!.specialEs,
+                    stop.dailySpecial!.specialEn,
+                  ) !=
+                  null) ...[
+            const SizedBox(height: 6),
+            SoftPillBadge(
+              label: strings.formatDailySpecialBanner(
+                specialText: strings.pickNullable(
+                  stop.dailySpecial!.specialEs,
+                  stop.dailySpecial!.specialEn,
+                )!,
+                priceLabel: stop.dailySpecial!.priceCentavos != null
+                    ? (stop.dailySpecial!.priceCentavos == 0
+                        ? strings.freeLabel
+                        : CentavosFormatter.formatBs(
+                            stop.dailySpecial!.priceCentavos!,
+                          ))
+                    : null,
+                availableUntil: stop.dailySpecial!.availableUntil,
+              ),
+              backgroundColor: TerraViaColors.flashBgStart,
+              textColor: TerraViaColors.flashText,
+              icon: Icons.local_fire_department_rounded,
+            ),
+          ],
           const SizedBox(height: 8),
           ReservationStatusPill(
             reservation: reservation,
