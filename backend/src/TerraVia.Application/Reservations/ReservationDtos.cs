@@ -53,7 +53,7 @@ public sealed record CreateReservationRequest(
     string TouristLanguage,
     string? Note);
 
-public sealed record ConfirmAllRequest(string? Note);
+public sealed record ConfirmAllRequest(string? Note = null);
 
 public sealed record BatchReservationItemDto(
     Guid ReservationId,
@@ -64,7 +64,8 @@ public sealed record BatchReservationItemDto(
     TimeOnly ArrivalTime,
     TimeOnly DepartureTime,
     string Status,
-    bool NotificationSent);
+    bool NotificationSent,
+    DateTimeOffset? ExpiresAt = null);
 
 public sealed record BatchReservationsResponse(
     Guid ItineraryId,

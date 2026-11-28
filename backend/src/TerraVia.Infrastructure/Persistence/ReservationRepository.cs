@@ -1,4 +1,6 @@
 using Dapper;
+using Microsoft.Extensions.Options;
+using TerraVia.Application.Common;
 using TerraVia.Application.Reservations;
 using TerraVia.Domain.Catalog;
 using TerraVia.Domain.Common;
@@ -9,10 +11,14 @@ namespace TerraVia.Infrastructure.Persistence;
 public sealed class ReservationRepository : IReservationRepository
 {
     private readonly NpgsqlConnectionFactory _connectionFactory;
+    private readonly int _pendingTimeoutMinutes;
 
-    public ReservationRepository(NpgsqlConnectionFactory connectionFactory)
+    public ReservationRepository(
+        NpgsqlConnectionFactory connectionFactory,
+        IOptions<TelegramOptions>? telegramOptions = null)
     {
         _connectionFactory = connectionFactory;
+        _pendingTimeoutMinutes = Math.Max(1, telegramOptions?.Value.PendingReservationTimeoutMinutes ?? 15);
     }
 
     public async Task<Reservation?> GetByIdAsync(Guid reservationId, CancellationToken ct = default)
@@ -82,11 +88,7 @@ public sealed class ReservationRepository : IReservationRepository
             cancellationToken: ct));
 
         var effectiveCap = await GetEffectiveMaxCapacityAsync(conn, tx, place.Id, place.MaxCapacity, visitDate, ct);
-        var occupied = await conn.ExecuteScalarAsync<int>(new CommandDefinition(
-            "SELECT public.get_place_occupied_spots(@PlaceId, @VisitDate, @Arrival, @Departure);",
-            new { PlaceId = place.Id, VisitDate = visitDate, Arrival = arrivalTime, Departure = departureTime },
-            tx,
-            cancellationToken: ct));
+        var occupied = await GetOccupiedSpotsReleasingStaleAsync(conn, tx, place.Id, visitDate, arrivalTime, departureTime, partySize, effectiveCap, ct);
 
         if (occupied + partySize > effectiveCap)
         {
@@ -190,11 +192,8 @@ public sealed class ReservationRepository : IReservationRepository
         foreach (var cand in toInsert)
         {
             var effectiveCap = await GetEffectiveMaxCapacityAsync(conn, tx, cand.PlaceId, cand.EffectiveMaxCapacity, cand.VisitDate, ct);
-            var occupied = await conn.ExecuteScalarAsync<int>(new CommandDefinition(
-                "SELECT public.get_place_occupied_spots(@PlaceId, @VisitDate, @Arrival, @Departure);",
-                new { cand.PlaceId, cand.VisitDate, Arrival = cand.ArrivalTime, Departure = cand.DepartureTime },
-                tx,
-                cancellationToken: ct));
+            var occupied = await GetOccupiedSpotsReleasingStaleAsync(
+                conn, tx, cand.PlaceId, cand.VisitDate, cand.ArrivalTime, cand.DepartureTime, cand.PartySize, effectiveCap, ct);
 
             if (occupied + cand.PartySize > effectiveCap)
             {
@@ -420,6 +419,53 @@ public sealed class ReservationRepository : IReservationRepository
             new CommandDefinition(summarySql, new { PlaceId = placeId }, cancellationToken: ct));
 
         return (summary.RatingAvg, summary.RatingCount);
+    }
+
+    private async Task<int> GetOccupiedSpotsReleasingStaleAsync(
+        Npgsql.NpgsqlConnection conn,
+        Npgsql.NpgsqlTransaction tx,
+        Guid placeId,
+        DateOnly visitDate,
+        TimeOnly arrivalTime,
+        TimeOnly departureTime,
+        int partySize,
+        int effectiveCap,
+        CancellationToken ct)
+    {
+        var occupied = await conn.ExecuteScalarAsync<int>(new CommandDefinition(
+            "SELECT public.get_place_occupied_spots(@PlaceId, @VisitDate, @Arrival, @Departure);",
+            new { PlaceId = placeId, VisitDate = visitDate, Arrival = arrivalTime, Departure = departureTime },
+            tx,
+            cancellationToken: ct));
+
+        if (occupied + partySize <= effectiveCap)
+            return occupied;
+
+        // Release any stale pending reservations (> timeoutMinutes) for this locked place+date before rejecting with 409
+        const string expirePlaceSql = """
+            UPDATE public.reservations
+            SET status = 'expired'
+            WHERE place_id = @PlaceId
+              AND visit_date = @VisitDate
+              AND status = 'pending'
+              AND is_seed_history = false
+              AND created_at < (now() - @CutoffInterval);
+            """;
+
+        var expired = await conn.ExecuteAsync(new CommandDefinition(
+            expirePlaceSql,
+            new { PlaceId = placeId, VisitDate = visitDate, CutoffInterval = TimeSpan.FromMinutes(_pendingTimeoutMinutes) },
+            tx,
+            cancellationToken: ct));
+
+        if (expired == 0)
+            return occupied;
+
+        return await conn.ExecuteScalarAsync<int>(new CommandDefinition(
+            "SELECT public.get_place_occupied_spots(@PlaceId, @VisitDate, @Arrival, @Departure);",
+            new { PlaceId = placeId, VisitDate = visitDate, Arrival = arrivalTime, Departure = departureTime },
+            tx,
+            cancellationToken: ct));
     }
 
     private static async Task<int> GetEffectiveMaxCapacityAsync(

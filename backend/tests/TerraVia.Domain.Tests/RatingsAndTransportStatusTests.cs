@@ -653,13 +653,158 @@ public class RatingsAndTransportStatusTests
         Assert.Equal("Ruta de 2 bodegas y 1 mirador.", fullMatch.SummaryEs);
     }
 
+    [Fact]
+    public async Task ConfirmAllItinerary_WithEmptyOrNullBody_ReturnsCreatedWithExpiresAt_AndIsIdempotentOnRetry()
+    {
+        var sessionId = Guid.NewGuid();
+        var winery = new Place(
+            Guid.NewGuid(), "tarija", "abuelo", "valle_concepcion",
+            "Bodega Herencia de mi Abuelo", "Herencia de mi Abuelo Winery", "winery", "family", 12, "", "",
+            ["vino"], new LatLng(-21.6421, -64.6422), 2500, 45, AlwaysOpen, true, 1650234942L, null, Array.Empty<Guid>());
+        var viewpoint = new Place(
+            Guid.NewGuid(), "tarija", "mirador-copa", "centro",
+            "Mirador de la Copa", "La Copa Viewpoint", "viewpoint", "community", 30, "", "",
+            ["mirador"], new LatLng(-21.5343, -64.7439), 0, 30, AlwaysOpen, false, null, null, Array.Empty<Guid>());
+
+        var itineraryId = Guid.NewGuid();
+        var stop1 = new ItineraryStopDto(
+            1, winery.Id, winery.Zone, winery.NameEs, winery.NameEn, winery.Category, winery.Scale,
+            12, 12, 2, null, new LatLngDto(-21.6421, -64.6422), new TimeOnly(16, 32), new TimeOnly(17, 17),
+            5000, new TransportLegDto("car", null, 0, 32, 0), "Bodega", "Winery", ["vino"], null);
+        var stop2 = new ItineraryStopDto(
+            2, viewpoint.Id, viewpoint.Zone, viewpoint.NameEs, viewpoint.NameEn, viewpoint.Category, viewpoint.Scale,
+            30, 30, 2, null, new LatLngDto(-21.5343, -64.7439), new TimeOnly(17, 51), new TimeOnly(18, 21),
+            0, new TransportLegDto("car", null, 0, 34, 0), "Mirador", "Viewpoint", ["mirador"], null);
+
+        var dto = new ItineraryResponse(
+            itineraryId, "ai", "tarija", new DateOnly(2026, 11, 28), 2, "independent", "tarija",
+            false, 0, null, null, [stop1, stop2],
+            new ReturnTripDto("car", null, null, new TimeOnly(18, 21), null, 0),
+            new BudgetDto(20000, 0, 5000, 5000, 15000, 10000, 12000, 7000),
+            new GuaranteesDto(true, true, true, true),
+            [new LatLngDto(-21.5355, -64.7296), new LatLngDto(-21.6421, -64.6422)],
+            "Resumen", "Summary", new RouteMetricsDto(100, 50, 20, 100, 50, 50, "gemini-3.5-flash-lite", 5, 0), Array.Empty<string>());
+
+        var req = new RouteRequest("tarija", new DateOnly(2026, 11, 28), new TimeOnly(16, 0), new TimeOnly(19, 0),
+            20000, 2, "independent", "tarija", "car", "bodega y mirador", "es", null);
+
+        var resRepo = new FakeBatchReservationRepository();
+        var notifier = new RecordingNotificationProvider();
+        // Evening Bolivia time (22:30 BOT = 02:30 UTC next day) must still treat 2026-11-28 as today!
+        var clock = new FixedClock(new DateOnly(2026, 11, 28));
+
+        var uc = new ConfirmItineraryReservationsUseCase(
+            new FakeSingleItineraryRepository(new PersistedItinerary(itineraryId, sessionId, null, "tarija", "ai", 0, req, dto)),
+            new FakeConfirmCatalogRepository(Tarija, [winery, viewpoint],
+            [
+                new DailySpecial(Guid.NewGuid(), winery.Id, new DateOnly(2026, 11, 28), true, 10, "Vino patero", "Local wine", 2500, null),
+                new DailySpecial(Guid.NewGuid(), winery.Id, new DateOnly(2026, 11, 28), true, 10, "Vino patero", "Local wine", 2500, null)
+            ]),
+            resRepo,
+            notifier,
+            clock,
+            NullLogger<ConfirmItineraryReservationsUseCase>.Instance,
+            Options.Create(new TelegramOptions { PendingReservationTimeoutMinutes = 15 }));
+
+        // 1st call with empty {} body -> CreatedAny = true (controller returns 201 Created)
+        var first = await uc.ExecuteAsync(itineraryId, new ConfirmAllRequest(), sessionId, null);
+        Assert.True(first.CreatedAny);
+        Assert.Equal(1, first.Response.CreatedCount);
+        Assert.Equal(1, first.Response.SkippedNonReservableCount);
+        Assert.Single(first.Response.Reservations);
+        Assert.True(first.Response.Reservations[0].NotificationSent);
+        Assert.NotNull(first.Response.Reservations[0].ExpiresAt);
+        Assert.Equal(1, notifier.SentRequestCount);
+
+        // 2nd call with null body -> idempotent retry (controller returns 200 OK, no duplicate Telegram)
+        var second = await uc.ExecuteAsync(itineraryId, null, sessionId, null);
+        Assert.False(second.CreatedAny);
+        Assert.Equal(0, second.Response.CreatedCount);
+        Assert.Single(second.Response.Reservations);
+        Assert.NotNull(second.Response.Reservations[0].ExpiresAt);
+        Assert.Equal(1, notifier.SentRequestCount);
+    }
+
+    private sealed class FakeConfirmCatalogRepository(City city, IReadOnlyList<Place> places, IReadOnlyList<DailySpecial> dailyUpdates) : ICatalogRepository
+    {
+        public bool IsConfigured => true;
+        public Task<bool> PingDatabaseAsync(CancellationToken ct = default) => Task.FromResult(true);
+        public Task<IReadOnlyList<City>> GetActiveCitiesAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyList<City>>([city]);
+        public Task<City?> GetCityByIdAsync(string cityId, CancellationToken ct = default) => Task.FromResult<City?>(city);
+        public Task<CatalogLoadResult?> LoadCityCatalogAsync(string cityId, DateOnly date, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<Place>> GetActivePlacesAsync(string? cityId = null, CancellationToken ct = default) => Task.FromResult(places);
+        public Task<Place?> GetPlaceByIdAsync(Guid placeId, CancellationToken ct = default) => Task.FromResult(places.FirstOrDefault(p => p.Id == placeId));
+        public Task<IReadOnlyList<TransportLine>> GetTransportLinesByCityAsync(string cityId, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<TransportLine>>(Array.Empty<TransportLine>());
+        public Task<IReadOnlyList<DailySpecial>> GetDailyUpdatesByCityAndDateAsync(string cityId, DateOnly date, CancellationToken ct = default) => Task.FromResult(dailyUpdates);
+        public Task<IReadOnlyList<ExistingSlotReservation>> GetActiveReservationsByCityAndDateAsync(string cityId, DateOnly date, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<ExistingSlotReservation>>(Array.Empty<ExistingSlotReservation>());
+        public Task<IReadOnlyList<HybridMatchCandidate>> MatchPlacesHybridAsync(string cityId, float[]? queryEmbedding, int maxPricePerPersonCentavos, string mobility, int minUnitCapacity, int maxWalkMinutes, int limit, DateOnly visitDate, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<Guid>> GetSimilarPlacesAsync(Guid placeId, int limit = 5, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<Guid>>(Array.Empty<Guid>());
+        public Task<int> UpdatePlaceEmbeddingAsync(Guid placeId, float[] embedding, string modelName, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<InstitutionalStatRow>> GetInstitutionalStatsRowsAsync(string cityId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<DemoResetResult> ResetDemoStateAsync(bool clearItineraries, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<bool> UpdateTransportLineStatusAsync(string lineId, string serviceStatus, string? statusMessageEs, string? statusMessageEn, CancellationToken ct = default) => throw new NotImplementedException();
+    }
+
+    private sealed class FakeBatchReservationRepository : IReservationRepository
+    {
+        private readonly List<Reservation> _rows = new();
+
+        public Task<BatchInsertResult> CreateBatchTransactionalAsync(
+            Guid itineraryId, Guid clientSessionId, Guid? authUserId, IReadOnlyList<BatchReservationCandidate> candidates, CancellationToken ct = default)
+        {
+            var existingKeys = _rows
+                .Where(r => r.ItineraryId == itineraryId && r.Status is "pending" or "confirmed")
+                .Select(r => (r.PlaceId, r.StopOrder ?? 0))
+                .ToHashSet();
+
+            var created = new List<Reservation>();
+            var now = DateTimeOffset.UtcNow;
+            foreach (var c in candidates)
+            {
+                if (existingKeys.Contains((c.PlaceId, c.StopOrder)))
+                    continue;
+
+                var r = new Reservation(
+                    Guid.NewGuid(), itineraryId, c.StopOrder, c.PlaceId, clientSessionId, authUserId,
+                    c.VisitDate, c.ArrivalTime, c.DepartureTime, c.PartySize, c.SubgroupLabel,
+                    c.GroupType, c.OriginRegion, c.TouristLanguage, c.Note, "pending",
+                    null, false, null, null, now, now);
+                _rows.Add(r);
+                created.Add(r);
+            }
+
+            var allActive = _rows.Where(r => r.ItineraryId == itineraryId && r.Status is "pending" or "confirmed").ToList();
+            return Task.FromResult(new BatchInsertResult(created, allActive));
+        }
+
+        public Task UpdateTelegramMessageIdAsync(Guid reservationId, long messageId, CancellationToken ct = default)
+        {
+            var idx = _rows.FindIndex(r => r.Id == reservationId);
+            if (idx >= 0) _rows[idx] = _rows[idx] with { TelegramMessageId = messageId };
+            return Task.CompletedTask;
+        }
+
+        public Task<Reservation?> GetByIdAsync(Guid reservationId, CancellationToken ct = default) => Task.FromResult(_rows.FirstOrDefault(r => r.Id == reservationId));
+        public Task<IReadOnlyList<Reservation>> GetByItineraryAsync(Guid itineraryId, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<Reservation>>(_rows.Where(r => r.ItineraryId == itineraryId).ToList());
+        public Task<(Reservation Created, int OccupiedAfter)> CreateSingleTransactionalAsync(Place place, Guid? itineraryId, int? stopOrder, string? subgroupLabel, Guid clientSessionId, Guid? authUserId, DateOnly visitDate, TimeOnly arrivalTime, TimeOnly departureTime, int partySize, string groupType, string originRegion, string touristLanguage, string? note, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<bool> ConfirmReservationIdempotentAsync(Guid reservationId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<bool> RejectReservationAtomicAsync(Guid reservationId, Guid? replacedByPlaceId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<ExpiredOrCancelledReservationInfo>> ExpirePendingReservationsAsync(TimeSpan maxAge, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<ExpiredOrCancelledReservationInfo>>(Array.Empty<ExpiredOrCancelledReservationInfo>());
+        public Task<IReadOnlyList<ExpiredOrCancelledReservationInfo>> CancelActiveItineraryStopReservationsAsync(Guid itineraryId, Guid placeId, string? subgroupLabel, Guid? replacedByPlaceId, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<ExpiredOrCancelledReservationInfo>>(Array.Empty<ExpiredOrCancelledReservationInfo>());
+        public Task<(double NewRatingAvg, int NewRatingCount)> InsertPlaceRatingAsync(Guid placeId, Guid reservationId, Guid clientSessionId, int stars, string? comment, CancellationToken ct = default) => throw new NotImplementedException();
+    }
+
     private sealed class RecordingNotificationProvider : INotificationProvider
     {
+        public int SentRequestCount { get; private set; }
         public List<ExpiredOrCancelledReservationInfo> CancelledNotifications { get; } = new();
         public List<ExpiredOrCancelledReservationInfo> ExpiredNotifications { get; } = new();
 
         public Task<long?> SendReservationRequestAsync(long chatId, Reservation reservation, Place place, int effectiveMaxCapacity, int occupiedIfAccepted, CancellationToken ct = default)
-            => Task.FromResult<long?>(1001L);
+        {
+            SentRequestCount++;
+            return Task.FromResult<long?>(1001L);
+        }
 
         public Task NotifyReservationExpiredAsync(ExpiredOrCancelledReservationInfo reservation, int timeoutMinutes, CancellationToken ct = default)
         {

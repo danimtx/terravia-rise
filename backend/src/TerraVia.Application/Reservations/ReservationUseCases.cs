@@ -238,6 +238,7 @@ public sealed class ConfirmItineraryReservationsUseCase
     private readonly INotificationProvider _notificationProvider;
     private readonly IClock _clock;
     private readonly ILogger<ConfirmItineraryReservationsUseCase> _logger;
+    private readonly int _timeoutMinutes;
 
     public ConfirmItineraryReservationsUseCase(
         IItineraryRepository itineraryRepository,
@@ -245,7 +246,8 @@ public sealed class ConfirmItineraryReservationsUseCase
         IReservationRepository reservationRepository,
         INotificationProvider notificationProvider,
         IClock clock,
-        ILogger<ConfirmItineraryReservationsUseCase> logger)
+        ILogger<ConfirmItineraryReservationsUseCase> logger,
+        IOptions<TelegramOptions>? telegramOptions = null)
     {
         _itineraryRepository = itineraryRepository;
         _catalogRepository = catalogRepository;
@@ -253,6 +255,7 @@ public sealed class ConfirmItineraryReservationsUseCase
         _notificationProvider = notificationProvider;
         _clock = clock;
         _logger = logger;
+        _timeoutMinutes = Math.Max(1, telegramOptions?.Value.PendingReservationTimeoutMinutes ?? 15);
     }
 
     public async Task<ConfirmAllOutcome> ExecuteAsync(
@@ -262,7 +265,8 @@ public sealed class ConfirmItineraryReservationsUseCase
         Guid? authUserId,
         CancellationToken ct = default)
     {
-        if (request?.Note is { Length: > 140 })
+        var trimmedNote = string.IsNullOrWhiteSpace(request?.Note) ? null : request!.Note!.Trim();
+        if (trimmedNote is { Length: > 140 })
             throw new DomainException(400, ErrorCodes.ValidationFailed, "Note too long", "note must be <= 140 characters.");
 
         var persisted = await _itineraryRepository.GetItineraryAsync(itineraryId, ct);
@@ -275,15 +279,22 @@ public sealed class ConfirmItineraryReservationsUseCase
             throw new DomainException(400, ErrorCodes.ValidationFailed, "Past itinerary date", "Cannot confirm reservations for a past date.");
 
         var places = await _catalogRepository.GetActivePlacesAsync(persisted.CityId, ct);
-        var placeMap = places.ToDictionary(p => p.Id);
+        var placeMap = places
+            .GroupBy(p => p.Id)
+            .ToDictionary(g => g.Key, g => g.First());
+
         var dailyUpdates = await _catalogRepository.GetDailyUpdatesByCityAndDateAsync(persisted.CityId, persisted.Response.Date, ct);
-        var dailyMap = dailyUpdates.ToDictionary(d => d.PlaceId);
+        var dailyMap = dailyUpdates
+            .GroupBy(d => d.PlaceId)
+            .ToDictionary(g => g.Key, g => g.First());
 
         var candidates = new List<BatchReservationCandidate>();
+        var seenCandidateKeys = new HashSet<(Guid PlaceId, int StopOrder)>();
         var skippedNonReservable = 0;
 
-        foreach (var stop in persisted.Response.Stops)
+        for (var idx = 0; idx < persisted.Response.Stops.Count; idx++)
         {
+            var stop = persisted.Response.Stops[idx];
             if (!placeMap.TryGetValue(stop.PlaceId, out var place))
             {
                 skippedNonReservable++;
@@ -296,24 +307,54 @@ public sealed class ConfirmItineraryReservationsUseCase
                 continue;
             }
 
+            var safeStopOrder = stop.Order >= 1 ? stop.Order : idx + 1;
+            if (!seenCandidateKeys.Add((place.Id, safeStopOrder)))
+                continue;
+
+            var departureTime = stop.DepartureTime;
+            if (departureTime <= stop.ArrivalTime)
+            {
+                if (!Domain.Routes.ItineraryScheduler.TryAddMinutesSafe(stop.ArrivalTime, Math.Max(15, place.AvgVisitMin), out departureTime) ||
+                    departureTime <= stop.ArrivalTime)
+                {
+                    throw new DomainException(
+                        400,
+                        ErrorCodes.ValidationFailed,
+                        "Invalid stop time range",
+                        $"Stop '{place.NameEs}' has an invalid arrival/departure window ({stop.ArrivalTime:HH\\:mm}–{stop.DepartureTime:HH\\:mm}).");
+                }
+            }
+
+            var safePartySize = Math.Clamp(stop.AssignedPartySize, 1, 60);
+            var safeSubgroup = stop.SubgroupLabel is "A" or "B" ? stop.SubgroupLabel : null;
+            var safeGroupType = DomainConstants.GroupTypes.Contains(persisted.Response.GroupType)
+                ? persisted.Response.GroupType
+                : (safePartySize <= 6 ? "independent" : "delegation");
+            var safeOriginRegion = DomainConstants.OriginRegions.Contains(persisted.Response.OriginRegion)
+                ? persisted.Response.OriginRegion
+                : "tarija";
+            var safeLanguage = DomainConstants.Languages.Contains(persisted.Request.Language)
+                ? persisted.Request.Language
+                : "es";
+
             dailyMap.TryGetValue(place.Id, out var du);
             var effectiveCap = place.EffectiveMaxCapacity(du);
 
             candidates.Add(new BatchReservationCandidate(
-                stop.Order,
+                safeStopOrder,
                 place.Id,
                 place.NameEs,
                 place.ProducerTelegramChatId,
-                stop.SubgroupLabel,
+                safeSubgroup,
                 persisted.Response.Date,
                 stop.ArrivalTime,
-                stop.DepartureTime,
-                stop.AssignedPartySize,
+                departureTime,
+                safePartySize,
                 effectiveCap,
-                persisted.Response.GroupType,
-                persisted.Response.OriginRegion,
-                persisted.Request.Language,
-                request?.Note));
+                safeGroupType,
+                safeOriginRegion,
+                safeLanguage,
+                trimmedNote));
         }
 
         var insertResult = await _reservationRepository.CreateBatchTransactionalAsync(
@@ -328,7 +369,10 @@ public sealed class ConfirmItineraryReservationsUseCase
 
         if (insertResult.CreatedReservations.Count > 0)
         {
-            var candidateMap = candidates.ToDictionary(c => (c.PlaceId, c.StopOrder));
+            var candidateMap = candidates
+                .GroupBy(c => (c.PlaceId, c.StopOrder))
+                .ToDictionary(g => g.Key, g => g.First());
+
             var notifyTasks = insertResult.CreatedReservations.Select(async res =>
             {
                 candidateMap.TryGetValue((res.PlaceId, res.StopOrder ?? 0), out var cand);
@@ -383,7 +427,8 @@ public sealed class ConfirmItineraryReservationsUseCase
                 r.Status,
                 notificationStatusByReservationId.TryGetValue(r.Id, out var sent)
                     ? sent
-                    : r.TelegramMessageId.HasValue))
+                    : r.TelegramMessageId.HasValue,
+                r.Status == "pending" ? r.CreatedAt.AddMinutes(_timeoutMinutes) : null))
             .ToList();
 
         var response = new BatchReservationsResponse(

@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Options;
 using Telegram.Bot.Types;
@@ -54,7 +55,7 @@ public sealed class ItinerariesController : ControllerBase
     [EnableRateLimiting("reservations")]
     public async Task<ActionResult<BatchReservationsResponse>> ConfirmAll(
         Guid itineraryId,
-        [FromBody] ConfirmAllRequest? request,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] ConfirmAllRequest? request,
         CancellationToken ct)
     {
         var sessionId = _sessionContext.RequireClientSessionId();
