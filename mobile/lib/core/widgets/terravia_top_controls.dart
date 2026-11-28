@@ -15,6 +15,13 @@ class CitySelectorPill extends ConsumerWidget {
     final cities = ref.watch(catalogProvider.select((s) => s.cities));
     final strings = settings.strings;
 
+    final orderedCities = [...cities]
+      ..sort((a, b) {
+        if (a.id == 'tarija') return -1;
+        if (b.id == 'tarija') return 1;
+        return a.id.compareTo(b.id);
+      });
+
     return Container(
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
@@ -26,7 +33,7 @@ class CitySelectorPill extends ConsumerWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          for (final city in cities.take(2))
+          for (final city in orderedCities.take(2))
             _CityPillSegment(
               label: strings.cityShortName(city.id),
               selected: settings.selectedCityId == city.id,

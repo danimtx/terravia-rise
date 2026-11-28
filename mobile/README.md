@@ -20,19 +20,20 @@ Aplicación móvil multiplataforma en **Flutter (Android, iOS y Web)** para coor
 
 ## Ejecución Rápida
 
+La app ya apunta por defecto al backend desplegado en `https://terravia-rise-api.onrender.com` (puedes sobreescribirlo con `--dart-define=API_BASE_URL=...` para desarrollo local).
+
 ```bash
 cd mobile
 flutter pub get
 
-# Android Emulator
+# Android / iOS / Emulador (usa https://terravia-rise-api.onrender.com por defecto)
 flutter run \
-  --dart-define=API_BASE_URL=http://10.0.2.2:5000 \
   --dart-define=SUPABASE_URL=https://<project_ref>.supabase.co \
   --dart-define=SUPABASE_PUBLISHABLE_KEY=sb_publishable_<key>
 
 # Respaldo Web instantáneo (Chrome)
 flutter run -d chrome \
-  --dart-define=API_BASE_URL=http://localhost:5000 \
+  --dart-define=API_BASE_URL=https://terravia-rise-api.onrender.com \
   --dart-define=SUPABASE_URL=https://<project_ref>.supabase.co \
   --dart-define=SUPABASE_PUBLISHABLE_KEY=sb_publishable_<key>
 ```
