@@ -4,9 +4,91 @@ import '../../core/i18n/app_strings.dart';
 import '../../core/money/centavos_formatter.dart';
 import '../../core/state/app_settings_controller.dart';
 import '../../core/theme/terravia_theme.dart';
+import '../../core/widgets/terravia_svg_icons.dart';
 import '../../core/widgets/terravia_top_controls.dart';
 import '../../models/itinerary_models.dart';
 import '../itinerary/itinerary_controller.dart';
+
+/// Pure scheduling helper for date-aware start/end time slots.
+/// Exposed for unit testing and reuse.
+abstract final class RouteScheduleHelper {
+  static const int minStartMinutes = 8 * 60; // 08:00
+  static const int maxStartMinutes = 20 * 60; // 20:00
+  static const int maxEndMinutes = 23 * 60 + 30; // 23:30
+  static const int minWindowMinutes = 120; // 2 hours
+
+  /// All 30-minute candidate start times from 08:00 to 20:00.
+  static List<String> availableStartTimes({
+    required DateTime selectedDate,
+    required DateTime now,
+  }) {
+    final isToday = isSameDay(selectedDate, now);
+    int minAllowed = minStartMinutes;
+    if (isToday) {
+      final nowMinutes = now.hour * 60 + now.minute;
+      // Round up strictly past current time to next 30-min slot (e.g. 15:01 -> 15:30, 15:00 -> 15:00).
+      final roundedUp = ((nowMinutes + 29) ~/ 30) * 30;
+      if (roundedUp > minAllowed) {
+        minAllowed = roundedUp;
+      }
+    }
+
+    final result = <String>[];
+    for (var m = minAllowed; m <= maxStartMinutes; m += 30) {
+      if (m + minWindowMinutes <= maxEndMinutes) {
+        result.add(formatMinutes(m));
+      }
+    }
+    return result;
+  }
+
+  /// Valid end times strictly >= startTime + 120 min up to 23:30.
+  static List<String> availableEndTimes(String startHhMm) {
+    final startMin = parseMinutes(startHhMm);
+    final firstEnd = startMin + minWindowMinutes;
+    final result = <String>[];
+    for (var m = firstEnd; m <= maxEndMinutes; m += 30) {
+      result.add(formatMinutes(m));
+    }
+    return result;
+  }
+
+  /// Maps all 9 separate Bolivian UI departments to the deployed backend enum safely.
+  static String toBackendOriginRegion(String uiDepartment) => switch (uiDepartment) {
+        'oruro' || 'potosi' => 'oruro_potosi',
+        'beni' || 'pando' => 'beni_pando',
+        _ => uiDepartment,
+      };
+
+  /// Maps UI mobility (`transit` | `car`) + `partySize` (`1..15`) to backend-accepted mobility.
+  static String toBackendMobility({
+    required String uiMobility,
+    required int partySize,
+  }) {
+    if (uiMobility == 'transit' && partySize > 8) return 'charter';
+    if (uiMobility == 'car' && partySize > 10) return 'charter';
+    return uiMobility;
+  }
+
+  static bool isSameDay(DateTime a, DateTime b) =>
+      a.year == b.year && a.month == b.month && a.day == b.day;
+
+  static int parseMinutes(String hhmm) {
+    final parts = hhmm.split(':');
+    if (parts.length < 2) return 10 * 60;
+    return (int.tryParse(parts[0]) ?? 10) * 60 + (int.tryParse(parts[1]) ?? 0);
+  }
+
+  static String formatMinutes(int totalMinutes) {
+    final clamped = totalMinutes.clamp(0, 23 * 60 + 59);
+    final h = (clamped ~/ 60).toString().padLeft(2, '0');
+    final m = (clamped % 60).toString().padLeft(2, '0');
+    return '$h:$m';
+  }
+
+  static String formatIsoDate(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+}
 
 class RouteBuilderScreen extends ConsumerStatefulWidget {
   const RouteBuilderScreen({super.key});
@@ -16,52 +98,70 @@ class RouteBuilderScreen extends ConsumerStatefulWidget {
 }
 
 class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
-  String _groupType = 'independent';
-  int _partySize = 2;
-  String _originRegion = 'tarija';
-  String _mobility = 'transit';
-  int _budgetBs = 240;
-  String _startTime = '10:00';
-  String _endTime = '17:30';
-  bool _showAutoCharterNote = false;
+  static const int _maxPartySize = 15;
+  static const List<int> _quickPartySizes = [2, 4, 6, 10, 15];
 
-  final TextEditingController _intentController = TextEditingController();
-
-  static const List<String> _originRegions = [
+  /// All 9 Bolivian departments individually + international.
+  static const List<String> _departments = [
+    'tarija',
     'santa_cruz',
     'la_paz',
-    'tarija',
     'cochabamba',
     'chuquisaca',
-    'oruro_potosi',
-    'beni_pando',
+    'oruro',
+    'potosi',
+    'beni',
+    'pando',
     'international',
   ];
 
-  static const List<String> _startTimeOptions = [
-    '08:00',
-    '09:00',
-    '09:30',
-    '10:00',
-    '10:30',
-    '11:00',
-    '12:00',
-    '14:00',
-    '15:00',
-  ];
+  int _partySize = 2;
+  String _originDepartment = 'tarija';
+  String _mobility = 'transit'; // Only 'transit' or 'car' in UI
+  int _budgetBs = 240;
 
-  static const List<String> _endTimeOptions = [
-    '12:30',
-    '12:45',
-    '13:00',
-    '14:30',
-    '15:30',
-    '16:30',
-    '17:30',
-    '18:00',
-    '19:00',
-    '20:00',
-  ];
+  late DateTime _selectedDate;
+  late String _startTime;
+  late String _endTime;
+  bool _shiftedToTomorrowAutomatically = false;
+
+  final TextEditingController _intentController = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _initializeDateAndSchedule();
+  }
+
+  void _initializeDateAndSchedule() {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final todayStarts = RouteScheduleHelper.availableStartTimes(
+      selectedDate: today,
+      now: now,
+    );
+
+    if (todayStarts.isEmpty) {
+      _selectedDate = today.add(const Duration(days: 1));
+      _shiftedToTomorrowAutomatically = true;
+      final tomorrowStarts = RouteScheduleHelper.availableStartTimes(
+        selectedDate: _selectedDate,
+        now: now,
+      );
+      _startTime = tomorrowStarts.contains('10:00')
+          ? '10:00'
+          : tomorrowStarts.first;
+    } else {
+      _selectedDate = today;
+      _shiftedToTomorrowAutomatically = false;
+      _startTime = todayStarts.contains('10:00') ? '10:00' : todayStarts.first;
+    }
+
+    final ends = RouteScheduleHelper.availableEndTimes(_startTime);
+    _endTime = ends.contains('17:30')
+        ? '17:30'
+        : (ends.length > 4 ? ends[4] : ends.last);
+  }
 
   @override
   void dispose() {
@@ -69,148 +169,114 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
     super.dispose();
   }
 
-  int get _minBudgetBs => (_partySize * 50).clamp(50, 3000);
+  int get _minBudgetBs => (_partySize * 50).clamp(50, 1500);
   int get _maxBudgetBs {
     if (_partySize <= 4) return 1000;
     if (_partySize <= 10) return 3000;
-    if (_partySize <= 25) return 7500;
-    return 15000;
+    return 5000;
+  }
+
+  bool get _needsGroupUnitCoordination =>
+      (_mobility == 'transit' && _partySize > 8) ||
+      (_mobility == 'car' && _partySize > 10);
+
+  void _selectDate(DateTime date) {
+    final now = DateTime.now();
+    final cleanDate = DateTime(date.year, date.month, date.day);
+    final starts = RouteScheduleHelper.availableStartTimes(
+      selectedDate: cleanDate,
+      now: now,
+    );
+    if (starts.isEmpty) {
+      final tomorrow = DateTime(now.year, now.month, now.day).add(
+        const Duration(days: 1),
+      );
+      final tomorrowStarts = RouteScheduleHelper.availableStartTimes(
+        selectedDate: tomorrow,
+        now: now,
+      );
+      final nextStart = tomorrowStarts.contains('10:00')
+          ? '10:00'
+          : tomorrowStarts.first;
+      final nextEnds = RouteScheduleHelper.availableEndTimes(nextStart);
+      setState(() {
+        _selectedDate = tomorrow;
+        _shiftedToTomorrowAutomatically = true;
+        _startTime = nextStart;
+        _endTime = nextEnds.contains('17:30') ? '17:30' : nextEnds.last;
+      });
+      return;
+    }
+
+    final nextStart = starts.contains(_startTime) ? _startTime : starts.first;
+    final nextEnds = RouteScheduleHelper.availableEndTimes(nextStart);
+    final nextEnd = nextEnds.contains(_endTime)
+        ? _endTime
+        : (nextEnds.length > 4 ? nextEnds[4] : nextEnds.last);
+
+    setState(() {
+      _selectedDate = cleanDate;
+      _shiftedToTomorrowAutomatically = false;
+      _startTime = nextStart;
+      _endTime = nextEnd;
+    });
+  }
+
+  Future<void> _openDatePicker() async {
+    final now = DateTime.now();
+    final firstDate = DateTime(now.year, now.month, now.day);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _selectedDate.isBefore(firstDate) ? firstDate : _selectedDate,
+      firstDate: firstDate,
+      lastDate: firstDate.add(const Duration(days: 180)),
+    );
+    if (picked != null) {
+      _selectDate(picked);
+    }
   }
 
   void _updatePartySize(int nextSize) {
-    final clamped = nextSize.clamp(1, 60);
-    var nextMobility = _mobility;
-    var showNote = _showAutoCharterNote;
-    var nextGroupType = _groupType;
-
-    if (clamped > 8 && nextMobility == 'transit') {
-      nextMobility = 'charter';
-      showNote = true;
-    } else if (clamped > 10 && nextMobility == 'car') {
-      nextMobility = 'charter';
-      showNote = true;
-    } else if (clamped <= 8 && nextMobility != 'charter') {
-      showNote = false;
-    }
-
-    if (clamped <= 6 && nextGroupType == 'delegation') {
-      nextGroupType = 'independent';
-    } else if (clamped >= 7 && nextGroupType == 'independent') {
-      nextGroupType = 'delegation';
-    }
-
+    final clamped = nextSize.clamp(1, _maxPartySize);
     setState(() {
       _partySize = clamped;
-      _mobility = nextMobility;
-      _groupType = nextGroupType;
-      _showAutoCharterNote = showNote;
       _budgetBs = _budgetBs.clamp(_minBudgetBs, _maxBudgetBs);
     });
   }
 
-  void _selectGroupType(String type) {
-    setState(() {
-      _groupType = type;
-      if (type == 'independent' && _partySize > 6) {
-        _partySize = 2;
-        _mobility = 'transit';
-        _showAutoCharterNote = false;
-        _budgetBs = 240;
-      } else if (type == 'delegation' && _partySize < 7) {
-        _partySize = 24;
-        _mobility = 'charter';
-        _showAutoCharterNote = true;
-        _budgetBs = 2400;
-      } else if (type == 'operator' && _partySize < 7) {
-        _partySize = 15;
-        _mobility = 'charter';
-        _showAutoCharterNote = true;
-        _budgetBs = 1800;
-      }
-      _budgetBs = _budgetBs.clamp(_minBudgetBs, _maxBudgetBs);
-    });
-  }
-
-  void _applyDelegationPreset() {
-    setState(() {
-      _partySize = 24;
-      _groupType = 'delegation';
-      _originRegion = 'santa_cruz';
-      _mobility = 'charter';
-      _budgetBs = 2400;
-      _startTime = '10:00';
-      _endTime = '16:30';
-      _showAutoCharterNote = true;
-      _intentController.text =
-          'Delegación universitaria interesada en viñedos familiares de vino patero y almuerzo de chancho a la cruz';
-    });
-  }
-
-  void _applyCoupleTrufiPreset() {
-    setState(() {
-      _partySize = 2;
-      _groupType = 'independent';
-      _originRegion = 'la_paz';
-      _mobility = 'transit';
-      _budgetBs = 200;
-      _startTime = '10:00';
-      _endTime = '17:30';
-      _showAutoCharterNote = false;
-      _intentController.text =
-          'Viñedo artesanal tranquilo atendido por sus dueños y comida típica cerca de parada de trufi';
-    });
-  }
-
-  void _applyForeignPreset() {
-    ref.read(appSettingsProvider.notifier).setLanguage(AppLanguage.en);
-    setState(() {
-      _partySize = 4;
-      _groupType = 'independent';
-      _originRegion = 'international';
-      _mobility = 'transit';
-      _budgetBs = 450;
-      _startTime = '10:00';
-      _endTime = '17:30';
-      _showAutoCharterNote = false;
-      _intentController.text =
-          'Authentic small family winery, artisanal singani tasting and countryside view';
-    });
-  }
-
-  void _applyExpressPreset(AppStrings strings) {
-    setState(() {
-      _partySize = 2;
-      _groupType = 'independent';
-      _originRegion = 'tarija';
-      _mobility = 'transit';
-      _budgetBs = 240;
-      _startTime = '10:00';
-      _endTime = '12:45';
-      _showAutoCharterNote = false;
-      _intentController.text = strings.isEs
-          ? 'Ruta express de 2.5 horas: 1 bodega artesanal familiar y 1 comedor de comida casera cercano'
-          : 'Express 2.5h trip: 1 artisanal family winery and 1 nearby homemade food kitchen';
-    });
-  }
-
-  Future<void> _submit({String? overrideMobility}) async {
+  Future<void> _submit({String? overrideBackendMobility}) async {
     final settings = ref.read(appSettingsProvider);
     final strings = settings.strings;
-    final now = DateTime.now();
-    final isoDate =
-        '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
 
-    final mobilityToUse = overrideMobility ?? _mobility;
+    final now = DateTime.now();
+    final validStarts = RouteScheduleHelper.availableStartTimes(
+      selectedDate: _selectedDate,
+      now: now,
+    );
+    final effectiveStart = validStarts.contains(_startTime)
+        ? _startTime
+        : (validStarts.isNotEmpty ? validStarts.first : _startTime);
+    final validEnds = RouteScheduleHelper.availableEndTimes(effectiveStart);
+    final effectiveEnd = validEnds.contains(_endTime)
+        ? _endTime
+        : (validEnds.isNotEmpty ? validEnds.last : _endTime);
+
+    final backendMobility = overrideBackendMobility ??
+        RouteScheduleHelper.toBackendMobility(
+          uiMobility: _mobility,
+          partySize: _partySize,
+        );
+
     final request = RouteRequest(
       cityId: settings.selectedCityId,
-      date: isoDate,
-      startTime: _startTime,
-      endTime: _endTime,
+      date: RouteScheduleHelper.formatIsoDate(_selectedDate),
+      startTime: effectiveStart,
+      endTime: effectiveEnd,
       budgetCentavos: _budgetBs * 100,
       partySize: _partySize,
-      groupType: _groupType,
-      originRegion: _originRegion,
-      mobility: mobilityToUse,
+      groupType: _partySize <= 6 ? 'independent' : 'delegation',
+      originRegion: RouteScheduleHelper.toBackendOriginRegion(_originDepartment),
+      mobility: backendMobility,
       intent: _intentController.text.trim(),
       language: settings.language.code,
     );
@@ -253,27 +319,17 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
               onPressed: () => Navigator.of(ctx).pop(),
               child: Text(strings.pick('Cerrar', 'Close')),
             ),
-            if (_partySize <= 10)
-              OutlinedButton(
-                onPressed: () {
-                  Navigator.of(ctx).pop();
-                  setState(() => _mobility = 'charter');
-                  _submit(overrideMobility: 'charter');
-                },
-                child: Text(strings.mobilityLabel('charter')),
-              ),
             ElevatedButton(
               onPressed: () {
                 Navigator.of(ctx).pop();
-                final fallbackMobility = _partySize > 10 ? 'charter' : 'car';
-                setState(() => _mobility = fallbackMobility);
-                _submit(overrideMobility: fallbackMobility);
+                setState(() => _mobility = 'car');
+                final fallbackMobility = RouteScheduleHelper.toBackendMobility(
+                  uiMobility: 'car',
+                  partySize: _partySize,
+                );
+                _submit(overrideBackendMobility: fallbackMobility);
               },
-              child: Text(
-                _partySize > 10
-                    ? strings.switchToCharterCta
-                    : strings.switchToCarCta,
-              ),
+              child: Text(strings.switchToCarCta),
             ),
           ],
         ),
@@ -289,13 +345,7 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
           action: SnackBarAction(
             label: strings.switchToCharterCta,
             textColor: TerraViaColors.auraPeach,
-            onPressed: () {
-              setState(() {
-                _mobility = 'charter';
-                _showAutoCharterNote = true;
-              });
-              _submit(overrideMobility: 'charter');
-            },
+            onPressed: () => _submit(overrideBackendMobility: 'charter'),
           ),
         ),
       );
@@ -310,13 +360,23 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
     );
   }
 
+  String _formatDateLabel(DateTime d, AppStrings strings) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final tomorrow = today.add(const Duration(days: 1));
+    if (RouteScheduleHelper.isSameDay(d, today)) return strings.todayLabel;
+    if (RouteScheduleHelper.isSameDay(d, tomorrow)) return strings.tomorrowLabel;
+    final day = d.day.toString().padLeft(2, '0');
+    final month = d.month.toString().padLeft(2, '0');
+    return '$day/$month/${d.year}';
+  }
+
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(appSettingsProvider);
     final itineraryState = ref.watch(itineraryProvider);
     final strings = settings.strings;
 
-    // Pick up intent handed off from Explore ("Incluir / Armar ruta aquí")
     if (settings.builderPrefillIntent != null) {
       final prefill = settings.builderPrefillIntent!;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -325,6 +385,25 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
         ref.read(appSettingsProvider.notifier).consumeBuilderPrefillIntent();
       });
     }
+
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final tomorrow = today.add(const Duration(days: 1));
+    final isTodaySelected = RouteScheduleHelper.isSameDay(_selectedDate, today);
+    final isTomorrowSelected =
+        RouteScheduleHelper.isSameDay(_selectedDate, tomorrow);
+
+    final startOptions = RouteScheduleHelper.availableStartTimes(
+      selectedDate: _selectedDate,
+      now: now,
+    );
+    final effectiveStart = startOptions.contains(_startTime)
+        ? _startTime
+        : (startOptions.isNotEmpty ? startOptions.first : '09:00');
+    final endOptions = RouteScheduleHelper.availableEndTimes(effectiveStart);
+    final effectiveEnd = endOptions.contains(_endTime)
+        ? _endTime
+        : (endOptions.isNotEmpty ? endOptions.last : '17:30');
 
     final perPersonCentavos = (_budgetBs * 100) ~/ _partySize;
 
@@ -337,87 +416,47 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 // Top controls row
-                Row(
+                const Row(
                   children: [
-                    const CitySelectorPill(),
-                    const Spacer(),
-                    const LanguageTogglePill(),
+                    CitySelectorPill(),
+                    Spacer(),
+                    LanguageTogglePill(),
                   ],
                 ),
                 if (settings.isOffline) ...[
                   const SizedBox(height: 10),
                   OfflineStatusPill(strings: strings),
                 ],
-                const SizedBox(height: 20),
+                const SizedBox(height: 18),
 
-                // Hero Greeting (inspired by "Hey Jane / Welcome back!")
-                Text(
-                  strings.builderTitle,
-                  style: Theme.of(context).textTheme.headlineLarge,
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  strings.builderSubtitle,
-                  style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-                        color: TerraViaColors.inkSecondary,
-                        fontWeight: FontWeight.w500,
-                        fontSize: 17,
-                      ),
-                ),
-                const SizedBox(height: 20),
-
-                // 2x2 Quick Preset Grid (inspired by image_2.png 2x2 cards!)
-                Text(
-                  strings.quickPresetsTitle,
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 10),
-                GridView.count(
-                  crossAxisCount: 2,
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  mainAxisSpacing: 12,
-                  crossAxisSpacing: 12,
-                  childAspectRatio: 1.32,
+                // Hero Header with bespoke TerraVia emblem
+                Row(
                   children: [
-                    _PresetGridCard(
-                      icon: Icons.school_rounded,
-                      iconColor: const Color(0xFF4F46E5),
-                      iconBg: TerraViaColors.auraSky,
-                      title: strings.presetDelegationTitle,
-                      subtitle: strings.presetDelegationSub,
-                      onTap: _applyDelegationPreset,
+                    const TerraViaSvgIcon(
+                      TerraViaSvgIcons.brandMark,
+                      size: 40,
                     ),
-                    _PresetGridCard(
-                      icon: Icons.directions_bus_rounded,
-                      iconColor: const Color(0xFFC2410C),
-                      iconBg: TerraViaColors.auraPeach,
-                      title: strings.presetCoupleTitle,
-                      subtitle: strings.presetCoupleSub,
-                      onTap: _applyCoupleTrufiPreset,
-                    ),
-                    _PresetGridCard(
-                      icon: Icons.public_rounded,
-                      iconColor: const Color(0xFF0E7A4B),
-                      iconBg: TerraViaColors.ecoBg,
-                      title: strings.presetForeignTitle,
-                      subtitle: strings.presetForeignSub,
-                      onTap: _applyForeignPreset,
-                    ),
-                    _PresetGridCard(
-                      icon: Icons.bolt_rounded,
-                      iconColor: const Color(0xFF7B33C8),
-                      iconBg: TerraViaColors.auraLavender,
-                      title: strings.presetExpressTitle,
-                      subtitle: strings.presetExpressSub,
-                      onTap: () => _applyExpressPreset(strings),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            strings.builderTitle,
+                            style: Theme.of(context).textTheme.headlineMedium,
+                          ),
+                          Text(
+                            strings.builderSubtitle,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                 ),
+                const SizedBox(height: 18),
 
-                const SizedBox(height: 22),
-
-                // Card 1: Group Profile & Party Size
+                // Card 1: Party Size (standardized max 15, quick chips 2 / 4 / 6 / 10 / 15)
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: TerraViaTheme.glassCard(radius: 22),
@@ -431,39 +470,32 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
                       const SizedBox(height: 12),
                       Row(
                         children: [
-                          for (final type in [
-                            'independent',
-                            'delegation',
-                            'operator',
-                          ])
+                          for (final size in _quickPartySizes)
                             Expanded(
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(horizontal: 3),
                                 child: GestureDetector(
-                                  onTap: () => _selectGroupType(type),
+                                  onTap: () => _updatePartySize(size),
                                   child: AnimatedContainer(
                                     duration: const Duration(milliseconds: 160),
                                     padding: const EdgeInsets.symmetric(
-                                      vertical: 10,
-                                      horizontal: 6,
+                                      vertical: 9,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: _groupType == type
+                                      color: _partySize == size
                                           ? TerraViaColors.obsidian
                                           : TerraViaColors.surfaceSubtle,
                                       borderRadius: BorderRadius.circular(14),
                                     ),
+                                    alignment: Alignment.center,
                                     child: Text(
-                                      strings.groupTypeLabel(type),
-                                      textAlign: TextAlign.center,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
+                                      '$size',
                                       style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: _groupType == type
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: _partySize == size
                                             ? Colors.white
-                                            : TerraViaColors.inkSecondary,
+                                            : TerraViaColors.inkPrimary,
                                       ),
                                     ),
                                   ),
@@ -493,7 +525,7 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
                           const SizedBox(width: 8),
                           _StepperBtn(
                             icon: Icons.add_rounded,
-                            onTap: _partySize < 60
+                            onTap: _partySize < _maxPartySize
                                 ? () => _updatePartySize(_partySize + 1)
                                 : null,
                           ),
@@ -502,11 +534,11 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
                       Slider(
                         value: _partySize.toDouble(),
                         min: 1,
-                        max: 60,
-                        divisions: 59,
+                        max: _maxPartySize.toDouble(),
+                        divisions: _maxPartySize - 1,
                         onChanged: (v) => _updatePartySize(v.round()),
                       ),
-                      if (_showAutoCharterNote)
+                      if (_needsGroupUnitCoordination)
                         Container(
                           margin: const EdgeInsets.only(top: 6),
                           padding: const EdgeInsets.all(11),
@@ -542,7 +574,7 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
 
                 const SizedBox(height: 14),
 
-                // Card 2: Origin Region + Budget
+                // Card 2: Department (all 9 separated!) + Budget
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: TerraViaTheme.glassCard(radius: 22),
@@ -555,20 +587,22 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
                       ),
                       const SizedBox(height: 10),
                       DropdownButtonFormField<String>(
-                        key: ValueKey('origin_$_originRegion'),
-                        initialValue: _originRegion,
+                        key: ValueKey('origin_$_originDepartment'),
+                        initialValue: _originDepartment,
                         decoration: const InputDecoration(
                           prefixIcon: Icon(Icons.location_on_outlined, size: 20),
                         ),
                         items: [
-                          for (final region in _originRegions)
+                          for (final dept in _departments)
                             DropdownMenuItem(
-                              value: region,
-                              child: Text(strings.originRegionLabel(region)),
+                              value: dept,
+                              child: Text(strings.originRegionLabel(dept)),
                             ),
                         ],
                         onChanged: (val) {
-                          if (val != null) setState(() => _originRegion = val);
+                          if (val != null) {
+                            setState(() => _originDepartment = val);
+                          }
                         },
                       ),
                       const SizedBox(height: 18),
@@ -603,7 +637,7 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
                         min: _minBudgetBs.toDouble(),
                         max: _maxBudgetBs.toDouble(),
                         divisions: ((_maxBudgetBs - _minBudgetBs) ~/ 25)
-                            .clamp(10, 200),
+                            .clamp(10, 160),
                         onChanged: (v) {
                           final rounded = ((v / 25).round() * 25)
                               .clamp(_minBudgetBs, _maxBudgetBs);
@@ -616,7 +650,7 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
 
                 const SizedBox(height: 14),
 
-                // Card 3: Time Window & Mobility Options (styled like Choose a Ride cards)
+                // Card 3: Date + Smart Time Window + 2 Mobility Options ONLY
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: TerraViaTheme.glassCard(radius: 22),
@@ -628,24 +662,79 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                       const SizedBox(height: 10),
+
+                      // Date chips: Hoy | Mañana | Otra fecha
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _DateChip(
+                              label: strings.todayLabel,
+                              selected: isTodaySelected,
+                              onTap: () => _selectDate(today),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _DateChip(
+                              label: strings.tomorrowLabel,
+                              selected: isTomorrowSelected,
+                              onTap: () => _selectDate(tomorrow),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _DateChip(
+                              label: (!isTodaySelected && !isTomorrowSelected)
+                                  ? _formatDateLabel(_selectedDate, strings)
+                                  : strings.pickDateLabel,
+                              icon: Icons.calendar_today_rounded,
+                              selected:
+                                  !isTodaySelected && !isTomorrowSelected,
+                              onTap: _openDatePicker,
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (isTodaySelected || _shiftedToTomorrowAutomatically) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          _shiftedToTomorrowAutomatically
+                              ? strings.tooLateTodayNotice
+                              : strings.todayMinTimeNotice,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            color: TerraViaColors.inkSecondary,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+
+                      // Dynamic Start & End Time dropdowns
                       Row(
                         children: [
                           Expanded(
                             child: DropdownButtonFormField<String>(
-                              key: ValueKey('start_$_startTime'),
-                              initialValue: _startTimeOptions.contains(_startTime)
-                                  ? _startTime
-                                  : _startTimeOptions[3],
+                              key: ValueKey('start_${effectiveStart}_${startOptions.length}'),
+                              initialValue: effectiveStart,
                               decoration: InputDecoration(
                                 labelText: strings.startLabel,
                               ),
                               items: [
-                                for (final t in _startTimeOptions)
+                                for (final t in startOptions)
                                   DropdownMenuItem(value: t, child: Text(t)),
                               ],
                               onChanged: (val) {
                                 if (val != null) {
-                                  setState(() => _startTime = val);
+                                  final nextEnds =
+                                      RouteScheduleHelper.availableEndTimes(val);
+                                  setState(() {
+                                    _startTime = val;
+                                    if (!nextEnds.contains(_endTime)) {
+                                      _endTime = nextEnds.length > 4
+                                          ? nextEnds[4]
+                                          : nextEnds.last;
+                                    }
+                                  });
                                 }
                               },
                             ),
@@ -653,15 +742,13 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
                           const SizedBox(width: 12),
                           Expanded(
                             child: DropdownButtonFormField<String>(
-                              key: ValueKey('end_$_endTime'),
-                              initialValue: _endTimeOptions.contains(_endTime)
-                                  ? _endTime
-                                  : _endTimeOptions[6],
+                              key: ValueKey('end_${effectiveEnd}_${endOptions.length}'),
+                              initialValue: effectiveEnd,
                               decoration: InputDecoration(
                                 labelText: strings.endLabel,
                               ),
                               items: [
-                                for (final t in _endTimeOptions)
+                                for (final t in endOptions)
                                   DropdownMenuItem(value: t, child: Text(t)),
                               ],
                               onChanged: (val) {
@@ -674,21 +761,20 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
                         ],
                       ),
                       const SizedBox(height: 18),
+
+                      // Mobility: ONLY Public Transport & Taxi / Own Car
                       Text(
                         strings.mobilitySectionLabel,
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                       const SizedBox(height: 10),
-                      for (final mode in ['transit', 'charter', 'car']) ...[
+                      for (final mode in ['transit', 'car']) ...[
                         _MobilityOptionCard(
                           mode: mode,
                           selected: _mobility == mode,
                           title: strings.mobilityLabel(mode),
                           subtitle: strings.mobilitySubtitle(mode),
-                          onTap: () => setState(() {
-                            _mobility = mode;
-                            _showAutoCharterNote = mode == 'charter' && _partySize > 8;
-                          }),
+                          onTap: () => setState(() => _mobility = mode),
                         ),
                         const SizedBox(height: 8),
                       ],
@@ -698,7 +784,7 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
 
                 const SizedBox(height: 14),
 
-                // Natural language intent prompt pill (inspired by "Tap to type" at bottom of mockup!)
+                // Natural language intent prompt (kept clean & intact!)
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: TerraViaTheme.glassCard(radius: 22),
@@ -721,7 +807,7 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
                             child: Icon(
                               Icons.auto_awesome_rounded,
                               size: 20,
-                              color: TerraViaColors.routeStart,
+                              color: TerraViaColors.routeRed,
                             ),
                           ),
                         ),
@@ -763,70 +849,56 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
   }
 }
 
-class _PresetGridCard extends StatelessWidget {
-  const _PresetGridCard({
-    required this.icon,
-    required this.iconColor,
-    required this.iconBg,
-    required this.title,
-    required this.subtitle,
+class _DateChip extends StatelessWidget {
+  const _DateChip({
+    required this.label,
+    required this.selected,
     required this.onTap,
+    this.icon,
   });
 
-  final IconData icon;
-  final Color iconColor;
-  final Color iconBg;
-  final String title;
-  final String subtitle;
+  final String label;
+  final bool selected;
   final VoidCallback onTap;
+  final IconData? icon;
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(22),
-        child: Ink(
-          padding: const EdgeInsets.all(14),
-          decoration: TerraViaTheme.glassCard(radius: 22),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: iconBg,
-                  borderRadius: BorderRadius.circular(13),
-                ),
-                child: Icon(icon, size: 21, color: iconColor),
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        decoration: BoxDecoration(
+          color: selected
+              ? TerraViaColors.obsidian
+              : TerraViaColors.surfaceSubtle,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            if (icon != null) ...[
+              Icon(
+                icon,
+                size: 13,
+                color: selected ? Colors.white : TerraViaColors.inkSecondary,
               ),
-              const Spacer(),
-              Text(
-                title,
+              const SizedBox(width: 5),
+            ],
+            Flexible(
+              child: Text(
+                label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w700,
-                  color: TerraViaColors.inkPrimary,
-                  letterSpacing: -0.2,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: selected ? Colors.white : TerraViaColors.inkPrimary,
                 ),
               ),
-              const SizedBox(height: 2),
-              Text(
-                subtitle,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 11,
-                  color: TerraViaColors.inkSecondary,
-                  height: 1.2,
-                ),
-              ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -878,12 +950,8 @@ class _MobilityOptionCard extends StatelessWidget {
   final String subtitle;
   final VoidCallback onTap;
 
-  IconData get _icon => switch (mode) {
-        'transit' => Icons.directions_bus_rounded,
-        'charter' => Icons.airport_shuttle_rounded,
-        'car' => Icons.directions_car_rounded,
-        _ => Icons.commute_rounded,
-      };
+  String get _svg =>
+      mode == 'car' ? TerraViaSvgIcons.car : TerraViaSvgIcons.transit;
 
   @override
   Widget build(BuildContext context) {
@@ -896,17 +964,18 @@ class _MobilityOptionCard extends StatelessWidget {
         child: Row(
           children: [
             Container(
-              width: 40,
-              height: 40,
+              width: 42,
+              height: 42,
+              alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: selected
                     ? TerraViaColors.obsidian
                     : TerraViaColors.surfaceSubtle,
                 borderRadius: BorderRadius.circular(13),
               ),
-              child: Icon(
-                _icon,
-                size: 20,
+              child: TerraViaSvgIcon(
+                _svg,
+                size: 22,
                 color: selected ? Colors.white : TerraViaColors.inkPrimary,
               ),
             ),

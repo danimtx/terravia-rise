@@ -6,6 +6,7 @@ import '../../core/i18n/app_strings.dart';
 import '../../core/money/centavos_formatter.dart';
 import '../../core/state/app_settings_controller.dart';
 import '../../core/theme/terravia_theme.dart';
+import '../../core/widgets/terravia_svg_icons.dart';
 import '../../core/widgets/terravia_top_controls.dart';
 import '../../models/catalog_models.dart';
 import '../itinerary/itinerary_controller.dart';
@@ -235,8 +236,7 @@ class _ExploreMapScreenState extends ConsumerState<ExploreMapScreen> {
         ? _activeFlashDeals(catalog)
         : <(PlaceDto, DailyUpdateDto)>[];
     final suspendedLines = catalog?.suspendedLines ?? const <TransportLineDto>[];
-    final showTransitLayer =
-        _filter == ExploreFilter.all || _filter == ExploreFilter.trufis;
+    final showTransitLayer = _filter == ExploreFilter.trufis;
 
     return Scaffold(
       body: Stack(
@@ -571,17 +571,16 @@ class _ExploreMapScreenState extends ConsumerState<ExploreMapScreen> {
     final isClosed = update != null && !update.isOpenToday;
     final hasLiveFire =
         update != null && update.isOpenToday && (update.hasSpecialText || update.isFlashOffer);
-    final effectiveCap = update?.capacityOverride ?? place.maxCapacity;
     final accent = categoryAccentColor(place.category);
 
     return Marker(
       point: place.location.toLatLng(),
-      width: 84,
-      height: 54,
+      width: 38,
+      height: 42,
       child: GestureDetector(
         onTap: () => _openPlaceSheet(place, catalog, strings),
         child: Opacity(
-          opacity: isClosed ? 0.50 : 1.0,
+          opacity: isClosed ? 0.45 : 1.0,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -589,72 +588,52 @@ class _ExploreMapScreenState extends ConsumerState<ExploreMapScreen> {
                 clipBehavior: Clip.none,
                 children: [
                   Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 5,
-                    ),
+                    width: 32,
+                    height: 32,
+                    alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(14),
+                      color: isClosed
+                          ? Colors.white
+                          : (hasLiveFire ? TerraViaColors.routeRed : Colors.white),
+                      shape: BoxShape.circle,
                       border: Border.all(
-                        color: place.isSmallProducer
-                            ? accent
-                            : TerraViaColors.inkTertiary,
-                        width: place.isSmallProducer ? 2.0 : 1.2,
+                        color: hasLiveFire
+                            ? Colors.white
+                            : (place.isSmallProducer
+                                ? accent
+                                : TerraViaColors.inkTertiary),
+                        width: 2.0,
                       ),
                       boxShadow: TerraViaTheme.floatingShadow,
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          categoryIcon(place.category),
-                          size: 14,
-                          color: accent,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          isClosed ? '✕' : '$effectiveCap',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                            color: isClosed
-                                ? TerraViaColors.dangerText
-                                : TerraViaColors.inkPrimary,
-                          ),
-                        ),
-                      ],
+                    child: TerraViaSvgIcon(
+                      TerraViaSvgIcons.forCategory(place.category),
+                      size: 16,
+                      color: hasLiveFire ? Colors.white : accent,
                     ),
                   ),
                   if (hasLiveFire)
                     Positioned(
-                      top: -7,
-                      right: -6,
+                      top: -3,
+                      right: -3,
                       child: Container(
-                        padding: const EdgeInsets.all(3),
-                        decoration: const BoxDecoration(
-                          gradient: LinearGradient(
-                            colors: [Color(0xFFFF7A00), Color(0xFFE11D48)],
-                          ),
+                        width: 11,
+                        height: 11,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFA000),
                           shape: BoxShape.circle,
-                        ),
-                        child: const Icon(
-                          Icons.local_fire_department_rounded,
-                          size: 11,
-                          color: Colors.white,
+                          border: Border.all(color: Colors.white, width: 1.5),
                         ),
                       ),
                     ),
                 ],
               ),
               Container(
-                width: 6,
-                height: 6,
+                width: 5,
+                height: 5,
                 margin: const EdgeInsets.only(top: 2),
                 decoration: BoxDecoration(
-                  color: place.isSmallProducer
-                      ? accent
-                      : TerraViaColors.inkSecondary,
+                  color: hasLiveFire ? TerraViaColors.routeRed : accent,
                   shape: BoxShape.circle,
                 ),
               ),
@@ -1065,11 +1044,16 @@ class _PlaceDiscoveryCard extends StatelessWidget {
               Container(
                 width: 52,
                 height: 52,
+                alignment: Alignment.center,
                 decoration: BoxDecoration(
                   color: accent.withValues(alpha: 0.11),
                   borderRadius: BorderRadius.circular(16),
                 ),
-                child: Icon(categoryIcon(place.category), color: accent, size: 24),
+                child: TerraViaSvgIcon(
+                  TerraViaSvgIcons.forCategory(place.category),
+                  color: accent,
+                  size: 25,
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(

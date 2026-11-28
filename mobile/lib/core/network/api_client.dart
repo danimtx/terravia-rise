@@ -178,6 +178,15 @@ class TerraViaApiClient {
     });
   }
 
+  Future<ReservationDto> getReservation(String reservationId) async {
+    return _guard(() async {
+      final res = await _dio.get<Map<String, dynamic>>(
+        '/api/v1/reservations/$reservationId',
+      );
+      return ReservationDto.fromJson(res.data!);
+    });
+  }
+
   Future<ReservationDto> createReservation(
     CreateReservationRequest request,
   ) async {

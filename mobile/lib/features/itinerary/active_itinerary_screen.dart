@@ -5,20 +5,79 @@ import 'package:latlong2/latlong.dart';
 import '../../core/config/app_config.dart';
 import '../../core/i18n/app_strings.dart';
 import '../../core/money/centavos_formatter.dart';
+import '../../core/network/street_routing_service.dart';
 import '../../core/state/app_settings_controller.dart';
 import '../../core/theme/terravia_theme.dart';
+import '../../core/widgets/terravia_svg_icons.dart';
 import '../../core/widgets/terravia_top_controls.dart';
 import '../../models/itinerary_models.dart';
 import '../../models/reservation_models.dart';
 import '../builder/widgets/xray_comparison_sheet.dart';
+import '../explore/catalog_controller.dart';
 import 'itinerary_controller.dart';
+import 'widgets/assistant_message_card.dart';
 import 'widgets/impact_summary_card.dart';
+import 'widgets/live_route_navigator_view.dart';
 import 'widgets/rating_modal_sheet.dart';
 import 'widgets/replan_alert_banner.dart';
 import 'widgets/subgroup_rotation_card.dart';
 
-class ActiveItineraryScreen extends ConsumerWidget {
+class ActiveItineraryScreen extends ConsumerStatefulWidget {
   const ActiveItineraryScreen({super.key});
+
+  @override
+  ConsumerState<ActiveItineraryScreen> createState() =>
+      _ActiveItineraryScreenState();
+}
+
+class _ActiveItineraryScreenState extends ConsumerState<ActiveItineraryScreen> {
+  /// 0 = Detalle y Reservas, 1 = Guía en Vivo
+  int _subTabIndex = 0;
+
+  String? _loadedRouteSignature;
+  StreetRouteData? _streetRoute;
+  bool _loadingStreetRoute = false;
+
+  void _ensureStreetRouteLoaded(ItineraryResponse itinerary, AppStrings strings) {
+    final sig =
+        '${itinerary.itineraryId}:${itinerary.replanCount}:${itinerary.stops.map((s) => s.placeId).join(',')}';
+    if (_loadedRouteSignature == sig) return;
+    _loadedRouteSignature = sig;
+
+    final cityCenter = ref
+        .read(catalogProvider)
+        .activeCity(itinerary.cityId)
+        .center
+        .toLatLng();
+
+    final startPoint = itinerary.polyline.isNotEmpty
+        ? itinerary.polyline.first.toLatLng()
+        : cityCenter;
+
+    final waypoints = <LatLng>[
+      startPoint,
+      ...itinerary.stops.map((s) => s.location.toLatLng()),
+    ];
+    final names = <String>[
+      strings.pick('Inicio', 'Start'),
+      ...itinerary.stops.map((s) => strings.pick(s.nameEs, s.nameEn)),
+    ];
+
+    if (waypoints.length < 2) return;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      setState(() => _loadingStreetRoute = true);
+      final data = await ref
+          .read(streetRoutingServiceProvider)
+          .fetchRoute(waypoints, stopNames: names);
+      if (!mounted || _loadedRouteSignature != sig) return;
+      setState(() {
+        _streetRoute = data;
+        _loadingStreetRoute = false;
+      });
+    });
+  }
 
   void _openXRaySheet(BuildContext context) {
     showModalBottomSheet<void>(
@@ -31,7 +90,6 @@ class ActiveItineraryScreen extends ConsumerWidget {
 
   Future<void> _openRatingModal(
     BuildContext context,
-    WidgetRef ref,
     ItineraryStopDto stop,
     ItineraryReservationSummaryDto reservation,
     AppStrings strings,
@@ -67,7 +125,6 @@ class ActiveItineraryScreen extends ConsumerWidget {
 
   Future<void> _handleSwapStop(
     BuildContext context,
-    WidgetRef ref,
     ItineraryStopDto stop,
     AppStrings strings,
   ) async {
@@ -84,7 +141,6 @@ class ActiveItineraryScreen extends ConsumerWidget {
 
   Future<void> _handleConfirmAll(
     BuildContext context,
-    WidgetRef ref,
     AppStrings strings,
   ) async {
     final ok = await ref.read(itineraryProvider.notifier).confirmAll();
@@ -99,7 +155,7 @@ class ActiveItineraryScreen extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final settings = ref.watch(appSettingsProvider);
     final state = ref.watch(itineraryProvider);
     final strings = settings.strings;
@@ -119,11 +175,108 @@ class ActiveItineraryScreen extends ConsumerWidget {
       );
     }
 
-    final polylinePoints = itinerary.polyline.isNotEmpty
-        ? itinerary.polyline.map((p) => p.toLatLng()).toList()
-        : itinerary.stops.map((s) => s.location.toLatLng()).toList();
-    final mapCenter = polylinePoints.isNotEmpty
-        ? polylinePoints[polylinePoints.length ~/ 2]
+    _ensureStreetRouteLoaded(itinerary, strings);
+
+    final confirmedCount = itinerary.stops
+        .where((s) => state.reservationForStop(s)?.status == 'confirmed')
+        .length;
+    final pendingCount = itinerary.stops.length - confirmedCount;
+
+    return Scaffold(
+      body: Stack(
+        children: [
+          if (_subTabIndex == 1)
+            LiveRouteNavigatorView(
+              itinerary: itinerary,
+              streetRoute: _streetRoute,
+              isLoadingRoute: _loadingStreetRoute,
+              strings: strings,
+              reservationLookup: state.reservationForStop,
+              onSwitchToDetails: () => setState(() => _subTabIndex = 0),
+            )
+          else
+            _buildDetailsAndBookingsBody(
+              context: context,
+              itinerary: itinerary,
+              state: state,
+              settings: settings,
+              strings: strings,
+              confirmedCount: confirmedCount,
+              pendingCount: pendingCount,
+            ),
+
+          // Top floating 2-segment switcher: Detalle y Reservas | Guía en Vivo
+          Positioned(
+            top: 0,
+            left: 14,
+            right: 14,
+            child: SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Container(
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.95),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: TerraViaColors.border),
+                          boxShadow: TerraViaTheme.floatingShadow,
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: _SubTabPill(
+                                label: strings.itineraryTabDetails,
+                                icon: Icons.receipt_long_rounded,
+                                selected: _subTabIndex == 0,
+                                onTap: () => setState(() => _subTabIndex = 0),
+                              ),
+                            ),
+                            Expanded(
+                              child: _SubTabPill(
+                                label: strings.itineraryTabLiveNav,
+                                icon: Icons.navigation_rounded,
+                                selected: _subTabIndex == 1,
+                                accentRed: true,
+                                onTap: () => setState(() => _subTabIndex = 1),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    const LanguageTogglePill(),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDetailsAndBookingsBody({
+    required BuildContext context,
+    required ItineraryResponse itinerary,
+    required ItineraryState state,
+    required AppSettingsState settings,
+    required AppStrings strings,
+    required int confirmedCount,
+    required int pendingCount,
+  }) {
+    final streetPoints = (_streetRoute != null && _streetRoute!.points.length >= 2)
+        ? _streetRoute!.points
+        : (itinerary.polyline.isNotEmpty
+            ? itinerary.polyline.map((p) => p.toLatLng()).toList()
+            : itinerary.stops.map((s) => s.location.toLatLng()).toList());
+
+    final mapCenter = streetPoints.isNotEmpty
+        ? streetPoints[streetPoints.length ~/ 2]
         : const LatLng(-21.695, -64.645);
 
     final disruptionWarnings = itinerary.warnings
@@ -133,403 +286,447 @@ class ActiveItineraryScreen extends ConsumerWidget {
     final summaryText = strings.pick(itinerary.summaryEs, itinerary.summaryEn);
     final stopBlocks = _groupStopBlocks(itinerary.stops);
 
-    return Scaffold(
-      body: Stack(
-        children: [
-          CustomScrollView(
-            slivers: [
-              // Top compact interactive map header (styled after Choose a Ride / Confirm Ride)
-              SliverToBoxAdapter(
-                child: SizedBox(
-                  height: 255,
-                  child: Stack(
-                    children: [
-                      FlutterMap(
-                        options: MapOptions(
-                          initialCenter: mapCenter,
-                          initialZoom: 12.2,
-                          interactionOptions: const InteractionOptions(
-                            flags: InteractiveFlag.pinchZoom | InteractiveFlag.drag,
-                          ),
+    return Stack(
+      children: [
+        CustomScrollView(
+          slivers: [
+            // Top compact interactive map with real street-following crimson-red route
+            SliverToBoxAdapter(
+              child: SizedBox(
+                height: 270,
+                child: Stack(
+                  children: [
+                    FlutterMap(
+                      options: MapOptions(
+                        initialCenter: mapCenter,
+                        initialZoom: 12.2,
+                        interactionOptions: const InteractionOptions(
+                          flags: InteractiveFlag.pinchZoom | InteractiveFlag.drag,
                         ),
-                        children: [
-                          TileLayer(
-                            urlTemplate: AppConfig.mapTileUrlPrimary,
-                            fallbackUrl: AppConfig.mapTileUrlFallback,
-                            subdomains: AppConfig.mapTileSubdomains,
-                            userAgentPackageName:
-                                AppConfig.mapUserAgentPackageName,
-                          ),
-                          if (polylinePoints.length >= 2)
-                            PolylineLayer(
-                              polylines: [
-                                Polyline(
-                                  points: polylinePoints,
-                                  strokeWidth: 4.8,
-                                  gradientColors: const [
-                                    TerraViaColors.routeStart,
-                                    TerraViaColors.routeMid,
-                                    TerraViaColors.routeEnd,
-                                  ],
-                                ),
-                              ],
-                            ),
-                          MarkerLayer(
-                            markers: [
-                              for (final stop in itinerary.stops)
-                                Marker(
-                                  point: stop.location.toLatLng(),
-                                  width: 40,
-                                  height: 40,
-                                  child: Container(
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                      color: stop.subgroupLabel == 'B'
-                                          ? TerraViaColors.routeStart
-                                          : TerraViaColors.obsidian,
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: Colors.white,
-                                        width: 2.5,
-                                      ),
-                                      boxShadow: TerraViaTheme.floatingShadow,
-                                    ),
-                                    child: Text(
-                                      stop.subgroupLabel != null
-                                          ? '${stop.order}${stop.subgroupLabel}'
-                                          : '${stop.order}',
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                ),
+                      ),
+                      children: [
+                        TileLayer(
+                          urlTemplate: AppConfig.mapTileUrlPrimary,
+                          fallbackUrl: AppConfig.mapTileUrlFallback,
+                          subdomains: AppConfig.mapTileSubdomains,
+                          userAgentPackageName:
+                              AppConfig.mapUserAgentPackageName,
+                        ),
+                        if (streetPoints.length >= 2)
+                          PolylineLayer(
+                            polylines: [
+                              Polyline(
+                                points: streetPoints,
+                                strokeWidth: 7.0,
+                                color: Colors.white.withValues(alpha: 0.90),
+                              ),
+                              Polyline(
+                                points: streetPoints,
+                                strokeWidth: 4.5,
+                                color: TerraViaColors.routeRed,
+                              ),
                             ],
                           ),
-                        ],
-                      ),
-                      SafeArea(
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
-                          child: Row(
-                            children: [
-                              // Compact X-Ray trigger button
-                              GestureDetector(
-                                onTap: () => _openXRaySheet(context),
+                        MarkerLayer(
+                          markers: [
+                            for (final stop in itinerary.stops)
+                              Marker(
+                                point: stop.location.toLatLng(),
+                                width: 38,
+                                height: 38,
                                 child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 13,
-                                    vertical: 8,
-                                  ),
+                                  alignment: Alignment.center,
                                   decoration: BoxDecoration(
-                                    gradient: const LinearGradient(
-                                      colors: [
-                                        TerraViaColors.obsidian,
-                                        Color(0xFF312E81),
-                                      ],
+                                    color: stop.subgroupLabel == 'B'
+                                        ? TerraViaColors.routeRed
+                                        : TerraViaColors.obsidian,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: Colors.white,
+                                      width: 2.5,
                                     ),
-                                    borderRadius: BorderRadius.circular(999),
                                     boxShadow: TerraViaTheme.floatingShadow,
                                   ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const Icon(
-                                        Icons.bolt_rounded,
-                                        size: 16,
-                                        color: Color(0xFFFCD34D),
-                                      ),
-                                      const SizedBox(width: 5),
-                                      Text(
-                                        strings.xrayButtonLabel,
-                                        style: const TextStyle(
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w700,
-                                          color: Colors.white,
-                                        ),
-                                      ),
-                                    ],
+                                  child: Text(
+                                    stop.subgroupLabel != null
+                                        ? '${stop.order}${stop.subgroupLabel}'
+                                        : '${stop.order}',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
                                   ),
                                 ),
                               ),
-                              const Spacer(),
-                              const LanguageTogglePill(),
+                          ],
+                        ),
+                      ],
+                    ),
+                    // Compact X-Ray floating button at bottom-left of map preview
+                    Positioned(
+                      left: 14,
+                      bottom: 32,
+                      child: GestureDetector(
+                        onTap: () => _openXRaySheet(context),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 7,
+                          ),
+                          decoration: BoxDecoration(
+                            gradient: const LinearGradient(
+                              colors: [
+                                TerraViaColors.obsidian,
+                                Color(0xFF312E81),
+                              ],
+                            ),
+                            borderRadius: BorderRadius.circular(999),
+                            boxShadow: TerraViaTheme.floatingShadow,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.bolt_rounded,
+                                size: 15,
+                                color: Color(0xFFFCD34D),
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                strings.xrayButtonLabel,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                ),
+                              ),
                             ],
                           ),
                         ),
+                      ),
+                    ),
+                    if (_loadingStreetRoute || _streetRoute?.isStreetSnapped == true)
+                      Positioned(
+                        right: 14,
+                        bottom: 32,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.94),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: TerraViaColors.border),
+                            boxShadow: TerraViaTheme.floatingShadow,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 8,
+                                height: 8,
+                                decoration: const BoxDecoration(
+                                  color: TerraViaColors.routeRed,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                _loadingStreetRoute
+                                    ? strings.navCalculatingStreets
+                                    : strings.navFollowingStreets,
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: TerraViaColors.inkPrimary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+
+            // Frosted sheet content
+            SliverToBoxAdapter(
+              child: Transform.translate(
+                offset: const Offset(0, -22),
+                child: Container(
+                  decoration: TerraViaTheme.sheetSurfaceDecoration(),
+                  padding: const EdgeInsets.fromLTRB(18, 12, 18, 160),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 42,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: TerraViaColors.border,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+
+                      // Clear Booking Confirmation Progress + Quick Switch to Live Guide
+                      _BookingProgressBanner(
+                        confirmedCount: confirmedCount,
+                        totalStops: itinerary.stops.length,
+                        pendingCount: pendingCount,
+                        strings: strings,
+                        onOpenLiveNav: () => setState(() => _subTabIndex = 1),
+                      ),
+
+                      const SizedBox(height: 12),
+
+                      // Status pills row
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          SoftPillBadge(
+                            label:
+                                '${strings.peopleCountLabel(itinerary.partySize)} · ${strings.originRegionLabel(itinerary.originRegion)}',
+                            backgroundColor: TerraViaColors.surfaceSubtle,
+                            textColor: TerraViaColors.inkPrimary,
+                            icon: Icons.groups_rounded,
+                          ),
+                          if (settings.isOffline)
+                            OfflineStatusPill(strings: strings),
+                          if (state.recalculatedOfflineEdge)
+                            SoftPillBadge(
+                              label: state.lastEdgeElapsedMs != null
+                                  ? '${strings.offlineEdgeBadge} (${state.lastEdgeElapsedMs} ms)'
+                                  : strings.offlineEdgeBadge,
+                              backgroundColor: TerraViaColors.lavenderBg,
+                              textColor: TerraViaColors.lavenderText,
+                              icon: Icons.offline_bolt_rounded,
+                            ),
+                          if (state.hasPendingReservations)
+                            SoftPillBadge(
+                              label: strings.liveTrafficLight,
+                              backgroundColor: TerraViaColors.warningBg,
+                              textColor: TerraViaColors.warningText,
+                              icon: Icons.sensors_rounded,
+                            ),
+                        ],
+                      ),
+
+                      // Transport disruption warning banner
+                      if (disruptionWarnings.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          padding: const EdgeInsets.all(13),
+                          decoration: BoxDecoration(
+                            color: TerraViaColors.warningBg,
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(color: const Color(0xFFF5D08A)),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Icon(
+                                Icons.warning_amber_rounded,
+                                size: 19,
+                                color: TerraViaColors.warningText,
+                              ),
+                              const SizedBox(width: 9),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      strings.transportDisruptionTitle,
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w700,
+                                        color: TerraViaColors.warningText,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      disruptionWarnings
+                                          .map(
+                                            (w) => w.replaceFirst(
+                                              RegExp(
+                                                r'^TRANSPORT_DISRUPTION\s*:?\s*',
+                                                caseSensitive: false,
+                                              ),
+                                              '',
+                                            ),
+                                          )
+                                          .where((w) => w.isNotEmpty)
+                                          .join('\n'),
+                                      style: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w500,
+                                        color: TerraViaColors.inkPrimary,
+                                        height: 1.32,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+
+                      // Live Auto-Replan Alert Banner
+                      if (state.replanAlert != null) ...[
+                        const SizedBox(height: 12),
+                        ReplanAlertBanner(
+                          alert: state.replanAlert!,
+                          strings: strings,
+                          isNotifying: state.isNotifyingReplacement,
+                          onNotifyNewHost:
+                              state.replanAlert!.replacementStop != null
+                                  ? () => ref
+                                      .read(itineraryProvider.notifier)
+                                      .notifyReplacementStop(
+                                        state.replanAlert!.replacementStop!,
+                                      )
+                                  : null,
+                          onDismiss: () => ref
+                              .read(itineraryProvider.notifier)
+                              .dismissReplanAlert(),
+                        ),
+                      ],
+
+                      // Conversational route assistant note (warm or soft adjustment info)
+                      if (itinerary.localizedAssistantMessage(
+                            settings.language.code,
+                          )
+                          case final assistantMsg?) ...[
+                        const SizedBox(height: 12),
+                        AssistantMessageCard(
+                          message: assistantMsg,
+                          strings: strings,
+                          isAdjustment:
+                              itinerary.isAssistantAdjustmentNote(assistantMsg),
+                        ),
+                      ],
+
+                      if (summaryText.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          summaryText,
+                          style: Theme.of(context).textTheme.bodyMedium,
+                        ),
+                      ],
+
+                      const SizedBox(height: 14),
+
+                      // Budget Breakdown & Guarantees
+                      _BudgetAndGuaranteesCard(
+                        itinerary: itinerary,
+                        strings: strings,
+                      ),
+
+                      const SizedBox(height: 12),
+
+                      ImpactSummaryCard(
+                        budget: itinerary.budget,
+                        strings: strings,
+                      ),
+
+                      const SizedBox(height: 18),
+
+                      // Stops timeline
+                      for (final block in stopBlocks) ...[
+                        if (block.isSubgroupPair)
+                          SubgroupRotationCard(
+                            stopA: block.stopA!,
+                            stopB: block.stopB!,
+                            totalPartySize: itinerary.partySize,
+                            strings: strings,
+                            isOffline: settings.isOffline,
+                            swappingPlaceId: state.swappingPlaceId,
+                            reservationA:
+                                state.reservationForStop(block.stopA!),
+                            reservationB:
+                                state.reservationForStop(block.stopB!),
+                            ratedReservationIds: state.ratedReservationIds,
+                            onSwapStop: (stop) =>
+                                _handleSwapStop(context, stop, strings),
+                            onRateStop: (stop, res) =>
+                                _openRatingModal(context, stop, res, strings),
+                          )
+                        else
+                          _SingleStopCard(
+                            stop: block.singleStop!,
+                            totalPartySize: itinerary.partySize,
+                            hasSubgroupRotation: itinerary.hasSubgroupRotation,
+                            reservation:
+                                state.reservationForStop(block.singleStop!),
+                            isRated:
+                                state.reservationForStop(block.singleStop!) !=
+                                        null &&
+                                    state.ratedReservationIds.contains(
+                                      state
+                                          .reservationForStop(
+                                            block.singleStop!,
+                                          )!
+                                          .reservationId,
+                                    ),
+                            isSwapping: state.swappingPlaceId ==
+                                block.singleStop!.placeId,
+                            isOffline: settings.isOffline,
+                            strings: strings,
+                            onSwap: () => _handleSwapStop(
+                              context,
+                              block.singleStop!,
+                              strings,
+                            ),
+                            onRate: () {
+                              final res =
+                                  state.reservationForStop(block.singleStop!);
+                              if (res != null) {
+                                _openRatingModal(
+                                  context,
+                                  block.singleStop!,
+                                  res,
+                                  strings,
+                                );
+                              }
+                            },
+                          ),
+                        const SizedBox(height: 12),
+                      ],
+
+                      _ReturnTripCard(
+                        returnTrip: itinerary.returnTrip,
+                        strings: strings,
                       ),
                     ],
                   ),
                 ),
               ),
-
-              // Frosted sheet content overlapping map bottom cleanly
-              SliverToBoxAdapter(
-                child: Transform.translate(
-                  offset: const Offset(0, -22),
-                  child: Container(
-                    decoration: TerraViaTheme.sheetSurfaceDecoration(),
-                    padding: const EdgeInsets.fromLTRB(18, 12, 18, 160),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Center(
-                          child: Container(
-                            width: 42,
-                            height: 4,
-                            decoration: BoxDecoration(
-                              color: TerraViaColors.border,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 14),
-
-                        // Status pills row (Offline / Edge / Live Sync / Group Info)
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            SoftPillBadge(
-                              label:
-                                  '${strings.peopleCountLabel(itinerary.partySize)} · ${strings.originRegionLabel(itinerary.originRegion)}',
-                              backgroundColor: TerraViaColors.surfaceSubtle,
-                              textColor: TerraViaColors.inkPrimary,
-                              icon: Icons.groups_rounded,
-                            ),
-                            if (settings.isOffline)
-                              OfflineStatusPill(strings: strings),
-                            if (state.recalculatedOfflineEdge)
-                              SoftPillBadge(
-                                label: state.lastEdgeElapsedMs != null
-                                    ? '${strings.offlineEdgeBadge} (${state.lastEdgeElapsedMs} ms)'
-                                    : strings.offlineEdgeBadge,
-                                backgroundColor: TerraViaColors.lavenderBg,
-                                textColor: TerraViaColors.lavenderText,
-                                icon: Icons.offline_bolt_rounded,
-                              ),
-                            if (state.hasPendingReservations)
-                              SoftPillBadge(
-                                label: strings.liveTrafficLight,
-                                backgroundColor: TerraViaColors.warningBg,
-                                textColor: TerraViaColors.warningText,
-                                icon: Icons.sensors_rounded,
-                              ),
-                          ],
-                        ),
-
-                        // Transport disruption warning banner (if redirected around a strike)
-                        if (disruptionWarnings.isNotEmpty) ...[
-                          const SizedBox(height: 12),
-                          Container(
-                            padding: const EdgeInsets.all(13),
-                            decoration: BoxDecoration(
-                              color: TerraViaColors.warningBg,
-                              borderRadius: BorderRadius.circular(18),
-                              border:
-                                  Border.all(color: const Color(0xFFF5D08A)),
-                            ),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Icon(
-                                  Icons.warning_amber_rounded,
-                                  size: 19,
-                                  color: TerraViaColors.warningText,
-                                ),
-                                const SizedBox(width: 9),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        strings.transportDisruptionTitle,
-                                        style: const TextStyle(
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w700,
-                                          color: TerraViaColors.warningText,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 3),
-                                      Text(
-                                        disruptionWarnings
-                                            .map(
-                                              (w) => w.replaceFirst(
-                                                RegExp(
-                                                  r'^TRANSPORT_DISRUPTION\s*:?\s*',
-                                                  caseSensitive: false,
-                                                ),
-                                                '',
-                                              ),
-                                            )
-                                            .where((w) => w.isNotEmpty)
-                                            .join('\n'),
-                                        style: const TextStyle(
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w500,
-                                          color: TerraViaColors.inkPrimary,
-                                          height: 1.32,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-
-                        // Live Auto-Replan Alert Banner ("El Momento WOW")
-                        if (state.replanAlert != null) ...[
-                          const SizedBox(height: 12),
-                          ReplanAlertBanner(
-                            alert: state.replanAlert!,
-                            strings: strings,
-                            isNotifying: state.isNotifyingReplacement,
-                            onNotifyNewHost:
-                                state.replanAlert!.replacementStop != null
-                                    ? () => ref
-                                        .read(itineraryProvider.notifier)
-                                        .notifyReplacementStop(
-                                          state.replanAlert!.replacementStop!,
-                                        )
-                                    : null,
-                            onDismiss: () => ref
-                                .read(itineraryProvider.notifier)
-                                .dismissReplanAlert(),
-                          ),
-                        ],
-
-                        if (summaryText.isNotEmpty) ...[
-                          const SizedBox(height: 12),
-                          Text(
-                            summaryText,
-                            style: Theme.of(context).textTheme.bodyMedium,
-                          ),
-                        ],
-
-                        const SizedBox(height: 14),
-
-                        // Budget Breakdown & Verified Guarantees Card
-                        _BudgetAndGuaranteesCard(
-                          itinerary: itinerary,
-                          strings: strings,
-                        ),
-
-                        const SizedBox(height: 12),
-
-                        // Direct Local Economic Impact Card
-                        ImpactSummaryCard(
-                          budget: itinerary.budget,
-                          strings: strings,
-                        ),
-
-                        const SizedBox(height: 18),
-
-                        // Timeline of Stops (Subgroup A/B blocks + Full-Group stops)
-                        for (final block in stopBlocks) ...[
-                          if (block.isSubgroupPair)
-                            SubgroupRotationCard(
-                              stopA: block.stopA!,
-                              stopB: block.stopB!,
-                              totalPartySize: itinerary.partySize,
-                              strings: strings,
-                              isOffline: settings.isOffline,
-                              swappingPlaceId: state.swappingPlaceId,
-                              reservationA:
-                                  state.reservationForStop(block.stopA!),
-                              reservationB:
-                                  state.reservationForStop(block.stopB!),
-                              ratedReservationIds: state.ratedReservationIds,
-                              onSwapStop: (stop) => _handleSwapStop(
-                                context,
-                                ref,
-                                stop,
-                                strings,
-                              ),
-                              onRateStop: (stop, res) => _openRatingModal(
-                                context,
-                                ref,
-                                stop,
-                                res,
-                                strings,
-                              ),
-                            )
-                          else
-                            _SingleStopCard(
-                              stop: block.singleStop!,
-                              totalPartySize: itinerary.partySize,
-                              hasSubgroupRotation:
-                                  itinerary.hasSubgroupRotation,
-                              reservation:
-                                  state.reservationForStop(block.singleStop!),
-                              isRated: state
-                                      .reservationForStop(block.singleStop!) !=
-                                  null &&
-                                  state.ratedReservationIds.contains(
-                                    state
-                                        .reservationForStop(block.singleStop!)!
-                                        .reservationId,
-                                  ),
-                              isSwapping: state.swappingPlaceId ==
-                                  block.singleStop!.placeId,
-                              isOffline: settings.isOffline,
-                              strings: strings,
-                              onSwap: () => _handleSwapStop(
-                                context,
-                                ref,
-                                block.singleStop!,
-                                strings,
-                              ),
-                              onRate: () {
-                                final res = state
-                                    .reservationForStop(block.singleStop!);
-                                if (res != null) {
-                                  _openRatingModal(
-                                    context,
-                                    ref,
-                                    block.singleStop!,
-                                    res,
-                                    strings,
-                                  );
-                                }
-                              },
-                            ),
-                          const SizedBox(height: 12),
-                        ],
-
-                        // Guaranteed Return Card
-                        _ReturnTripCard(
-                          returnTrip: itinerary.returnTrip,
-                          strings: strings,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-
-          // Sticky bottom obsidian CTA bar ("Confirmar todo el recorrido")
-          Positioned(
-            left: 16,
-            right: 16,
-            bottom: 84,
-            child: _ConfirmAllBottomBar(
-              stopsCount: itinerary.stops.length,
-              isConfirming: state.isConfirmingAll,
-              allConfirmed: state.allConfirmed,
-              hasPending: state.hasPendingReservations,
-              strings: strings,
-              onConfirmAll: () => _handleConfirmAll(context, ref, strings),
             ),
+          ],
+        ),
+
+        // Sticky bottom CTA
+        Positioned(
+          left: 16,
+          right: 16,
+          bottom: 84,
+          child: _ConfirmAllBottomBar(
+            stopsCount: itinerary.stops.length,
+            isConfirming: state.isConfirmingAll,
+            allConfirmed: state.allConfirmed,
+            hasPending: state.hasPendingReservations,
+            strings: strings,
+            onConfirmAll: () => _handleConfirmAll(context, strings),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -555,6 +752,149 @@ class ActiveItineraryScreen extends ConsumerWidget {
       i += 1;
     }
     return result;
+  }
+}
+
+class _SubTabPill extends StatelessWidget {
+  const _SubTabPill({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+    this.accentRed = false,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+  final bool accentRed;
+
+  @override
+  Widget build(BuildContext context) {
+    final activeBg =
+        accentRed ? TerraViaColors.routeRed : TerraViaColors.obsidian;
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected ? activeBg : Colors.transparent,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              icon,
+              size: 14,
+              color: selected ? Colors.white : TerraViaColors.inkSecondary,
+            ),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: selected ? Colors.white : TerraViaColors.inkSecondary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _BookingProgressBanner extends StatelessWidget {
+  const _BookingProgressBanner({
+    required this.confirmedCount,
+    required this.totalStops,
+    required this.pendingCount,
+    required this.strings,
+    required this.onOpenLiveNav,
+  });
+
+  final int confirmedCount;
+  final int totalStops;
+  final int pendingCount;
+  final AppStrings strings;
+  final VoidCallback onOpenLiveNav;
+
+  @override
+  Widget build(BuildContext context) {
+    final allDone = totalStops > 0 && pendingCount == 0;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: TerraViaTheme.glassCard(radius: 20),
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: allDone ? TerraViaColors.ecoBg : TerraViaColors.warningBg,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Icon(
+              allDone ? Icons.verified_rounded : Icons.pending_actions_rounded,
+              color:
+                  allDone ? TerraViaColors.ecoText : TerraViaColors.warningText,
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  strings.bookingProgressSummary(confirmedCount, totalStops),
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: TerraViaColors.inkPrimary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  allDone
+                      ? strings.allConfirmedBanner
+                      : strings.pendingConfirmSummary(pendingCount),
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: allDone
+                        ? TerraViaColors.ecoText
+                        : TerraViaColors.warningText,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          ElevatedButton.icon(
+            onPressed: onOpenLiveNav,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: TerraViaColors.routeRed,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            icon: const Icon(Icons.navigation_rounded, size: 15),
+            label: Text(
+              strings.itineraryTabLiveNav,
+              style: const TextStyle(fontSize: 12),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 
@@ -586,8 +926,9 @@ class _BudgetAndGuaranteesCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final b = itinerary.budget;
     final g = itinerary.guarantees;
-    final ratio =
-        b.limitCentavos > 0 ? (b.totalCentavos / b.limitCentavos).clamp(0.0, 1.0) : 0.0;
+    final ratio = b.limitCentavos > 0
+        ? (b.totalCentavos / b.limitCentavos).clamp(0.0, 1.0)
+        : 0.0;
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -752,10 +1093,25 @@ class _SingleStopCard extends StatelessWidget {
     final name = strings.pick(stop.nameEs, stop.nameEn);
     final reason = strings.pick(stop.reasonEs, stop.reasonEn);
     final accent = categoryAccentColor(stop.category);
+    final isExpired = reservation?.status == 'expired';
+    final isManualRejected = reservation?.status == 'rejected' &&
+        (reservation?.replacedByPlaceId == null ||
+            reservation!.replacedByPlaceId!.isEmpty);
+    final emphasizeSwap = isExpired || isManualRejected;
 
     return Container(
       padding: const EdgeInsets.all(15),
-      decoration: TerraViaTheme.glassCard(radius: 22),
+      decoration: BoxDecoration(
+        color: TerraViaColors.surface,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: emphasizeSwap
+              ? const Color(0xFFFCA5A5)
+              : TerraViaColors.border,
+          width: emphasizeSwap ? 1.5 : 1.0,
+        ),
+        boxShadow: TerraViaTheme.cardShadow,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -816,11 +1172,16 @@ class _SingleStopCard extends StatelessWidget {
               Container(
                 width: 44,
                 height: 44,
+                alignment: Alignment.center,
                 decoration: BoxDecoration(
                   color: accent.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(14),
                 ),
-                child: Icon(categoryIcon(stop.category), color: accent, size: 22),
+                child: TerraViaSvgIcon(
+                  TerraViaSvgIcons.forCategory(stop.category),
+                  color: accent,
+                  size: 22,
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -887,33 +1248,89 @@ class _SingleStopCard extends StatelessWidget {
               ),
             ],
           ),
+          if (isExpired) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: TerraViaColors.dangerBg,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                strings.expiredActionHint,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: TerraViaColors.dangerText,
+                  height: 1.3,
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 10),
           Wrap(
             spacing: 8,
             runSpacing: 8,
             children: [
-              OutlinedButton.icon(
-                onPressed: isSwapping ? null : onSwap,
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
+              if (emphasizeSwap)
+                ElevatedButton.icon(
+                  onPressed: isSwapping ? null : onSwap,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: TerraViaColors.routeRed,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 9,
+                    ),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  icon: isSwapping
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.swap_horiz_rounded, size: 16),
+                  label: Text(
+                    isOffline
+                        ? strings.swapStopOfflineCta
+                        : strings.swapStopCta,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                )
+              else
+                OutlinedButton.icon(
+                  onPressed: isSwapping ? null : onSwap,
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  icon: isSwapping
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.swap_horiz_rounded, size: 16),
+                  label: Text(
+                    isOffline
+                        ? strings.swapStopOfflineCta
+                        : strings.swapStopCta,
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
                 ),
-                icon: isSwapping
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.swap_horiz_rounded, size: 16),
-                label: Text(
-                  isOffline ? strings.swapStopOfflineCta : strings.swapStopCta,
-                  style: const TextStyle(fontSize: 12.5),
-                ),
-              ),
               if (reservation?.status == 'confirmed')
                 isRated
                     ? SoftPillBadge(
@@ -1116,23 +1533,9 @@ class _EmptyItineraryView extends StatelessWidget {
                   ],
                 ),
                 const Spacer(),
-                Container(
-                  width: 76,
-                  height: 76,
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: [
-                        TerraViaColors.auraPeach,
-                        TerraViaColors.auraLavender,
-                      ],
-                    ),
-                    borderRadius: BorderRadius.circular(26),
-                  ),
-                  child: const Icon(
-                    Icons.explore_rounded,
-                    size: 38,
-                    color: TerraViaColors.obsidian,
-                  ),
+                const TerraViaSvgIcon(
+                  TerraViaSvgIcons.brandMark,
+                  size: 76,
                 ),
                 const SizedBox(height: 18),
                 Text(
