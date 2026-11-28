@@ -919,15 +919,20 @@ class _FlashDealCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                SoftPillBadge(
-                  label: update.availableUntil != null
-                      ? strings.availableUntilLabel(update.availableUntil!)
-                      : strings.todayOnFarm,
-                  backgroundColor: TerraViaColors.flashBgStart,
-                  textColor: TerraViaColors.flashText,
-                  icon: Icons.local_fire_department_rounded,
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: SoftPillBadge(
+                      label: update.availableUntil != null
+                          ? strings.availableUntilLabel(update.availableUntil!)
+                          : strings.todayOnFarm,
+                      backgroundColor: TerraViaColors.flashBgStart,
+                      textColor: TerraViaColors.flashText,
+                      icon: Icons.local_fire_department_rounded,
+                    ),
+                  ),
                 ),
-                const Spacer(),
+                const SizedBox(width: 8),
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [

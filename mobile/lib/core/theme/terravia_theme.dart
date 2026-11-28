@@ -355,13 +355,17 @@ class SoftPillBadge extends StatelessWidget {
             Icon(icon, size: 13, color: textColor),
             const SizedBox(width: 4),
           ],
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-              color: textColor,
-              letterSpacing: -0.1,
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: textColor,
+                letterSpacing: -0.1,
+              ),
             ),
           ),
         ],
