@@ -21,10 +21,12 @@ abstract final class TerraViaColors {
   static const Color auraSky = Color(0xFFDCEBFF);
   static const Color auraLavender = Color(0xFFECE5FF);
 
-  // Route polyline & accent gradient (warm coral -> plum/indigo)
-  static const Color routeStart = Color(0xFFE87A5D);
-  static const Color routeMid = Color(0xFF8B4F6D);
-  static const Color routeEnd = Color(0xFF5458E8);
+  // Route polyline & accent crimson-red (high contrast on OpenStreetMap)
+  static const Color routeRed = Color(0xFFD93848);
+  static const Color routeRedDark = Color(0xFFB32234);
+  static const Color routeStart = Color(0xFFE84355);
+  static const Color routeMid = Color(0xFFD93848);
+  static const Color routeEnd = Color(0xFFB32234);
 
   // Semantic pastel badges
   static const Color flashBgStart = Color(0xFFFFEAD0);

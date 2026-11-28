@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/network/realtime_service.dart';
 import 'core/state/app_settings_controller.dart';
 import 'core/theme/terravia_theme.dart';
+import 'core/widgets/terravia_svg_icons.dart';
 import 'features/builder/route_builder_screen.dart';
 import 'features/explore/explore_map_screen.dart';
 import 'features/itinerary/active_itinerary_screen.dart';
@@ -71,7 +72,7 @@ class _MainShell extends ConsumerWidget {
             height: 62,
             padding: const EdgeInsets.all(6),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.94),
+              color: Colors.white.withValues(alpha: 0.95),
               borderRadius: BorderRadius.circular(32),
               border: Border.all(color: TerraViaColors.border),
               boxShadow: TerraViaTheme.floatingShadow,
@@ -79,33 +80,29 @@ class _MainShell extends ConsumerWidget {
             child: Row(
               children: [
                 _NavPillItem(
-                  icon: Icons.map_outlined,
-                  activeIcon: Icons.map_rounded,
+                  svgIcon: TerraViaSvgIcons.navExplore,
                   label: strings.navExplore,
                   selected: settings.activeTabIndex == 0,
                   onTap: () => ref.read(appSettingsProvider.notifier).setTab(0),
                 ),
                 _NavPillItem(
-                  icon: Icons.auto_awesome_outlined,
-                  activeIcon: Icons.auto_awesome_rounded,
+                  svgIcon: TerraViaSvgIcons.navBuilder,
                   label: strings.navBuilder,
                   selected: settings.activeTabIndex == 1,
                   onTap: () => ref.read(appSettingsProvider.notifier).setTab(1),
                 ),
                 _NavPillItem(
-                  icon: Icons.explore_outlined,
-                  activeIcon: Icons.explore_rounded,
+                  svgIcon: TerraViaSvgIcons.navItinerary,
                   label: strings.navItinerary,
                   selected: settings.activeTabIndex == 2,
                   showDot: hasReplanAlert || hasActiveItinerary,
                   dotColor: hasReplanAlert
-                      ? TerraViaColors.routeStart
+                      ? TerraViaColors.routeRed
                       : TerraViaColors.ecoText,
                   onTap: () => ref.read(appSettingsProvider.notifier).setTab(2),
                 ),
                 _NavPillItem(
-                  icon: Icons.bar_chart_outlined,
-                  activeIcon: Icons.bar_chart_rounded,
+                  svgIcon: TerraViaSvgIcons.navStats,
                   label: strings.navStats,
                   selected: settings.activeTabIndex == 3,
                   onTap: () => ref.read(appSettingsProvider.notifier).setTab(3),
@@ -121,8 +118,7 @@ class _MainShell extends ConsumerWidget {
 
 class _NavPillItem extends StatelessWidget {
   const _NavPillItem({
-    required this.icon,
-    required this.activeIcon,
+    required this.svgIcon,
     required this.label,
     required this.selected,
     required this.onTap,
@@ -130,8 +126,7 @@ class _NavPillItem extends StatelessWidget {
     this.dotColor = TerraViaColors.ecoText,
   });
 
-  final IconData icon;
-  final IconData activeIcon;
+  final String svgIcon;
   final String label;
   final bool selected;
   final VoidCallback onTap;
@@ -140,6 +135,7 @@ class _NavPillItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final fg = selected ? Colors.white : TerraViaColors.inkSecondary;
     return Expanded(
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -158,11 +154,7 @@ class _NavPillItem extends StatelessWidget {
               Stack(
                 clipBehavior: Clip.none,
                 children: [
-                  Icon(
-                    selected ? activeIcon : icon,
-                    size: 20,
-                    color: selected ? Colors.white : TerraViaColors.inkSecondary,
-                  ),
+                  TerraViaSvgIcon(svgIcon, size: 20, color: fg),
                   if (showDot && !selected)
                     Positioned(
                       top: -2,
@@ -186,7 +178,7 @@ class _NavPillItem extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 10.5,
                   fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  color: selected ? Colors.white : TerraViaColors.inkSecondary,
+                  color: fg,
                 ),
               ),
             ],
