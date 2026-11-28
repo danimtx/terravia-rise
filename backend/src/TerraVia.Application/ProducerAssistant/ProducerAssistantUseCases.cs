@@ -1,0 +1,196 @@
+using TerraVia.Application.Catalog;
+using TerraVia.Application.Common;
+using TerraVia.Domain.Catalog;
+using TerraVia.Domain.Reservations;
+
+namespace TerraVia.Application.ProducerAssistant;
+
+public sealed record ProducerAssistantInterpretation(
+    string Intent,
+    int AgendaDaysAhead,
+    bool IsOpenToday,
+    int? CapacityOverride,
+    string? SpecialEs,
+    string? SpecialEn,
+    int? PriceCentavos,
+    TimeOnly? AvailableUntil,
+    string Transcript);
+
+public sealed record ProducerDraftRecord(
+    Guid Id,
+    Guid PlaceId,
+    string CityId,
+    DateOnly ValidDate,
+    bool IsOpenToday,
+    int? CapacityOverride,
+    string? SpecialEs,
+    string? SpecialEn,
+    int? PriceCentavos,
+    TimeOnly? AvailableUntil,
+    string Source,
+    string RawTranscript,
+    string Status);
+
+public interface IProducerRepository
+{
+    Task<Place?> LinkProducerByCodeAsync(string linkCode, long chatId, CancellationToken ct = default);
+    Task<Place?> GetPlaceByTelegramChatIdAsync(long chatId, CancellationToken ct = default);
+    Task<IReadOnlyList<ProducerAgendaSlot>> GetProducerAgendaAsync(Guid placeId, DateOnly fromDate, int days, CancellationToken ct = default);
+    Task<DailySpecial?> GetTodayDailyUpdateAsync(Guid placeId, DateOnly validDate, CancellationToken ct = default);
+    Task<Guid> CreateDailyDraftAsync(ProducerDraftRecord draft, CancellationToken ct = default);
+    Task<ProducerDraftRecord?> GetDailyDraftAsync(Guid draftId, CancellationToken ct = default);
+    Task<bool> PublishDailyDraftAsync(Guid draftId, CancellationToken ct = default);
+    Task<bool> DiscardDailyDraftAsync(Guid draftId, CancellationToken ct = default);
+    Task ClosePlaceTodayAsync(Guid placeId, string cityId, DateOnly validDate, CancellationToken ct = default);
+}
+
+public interface IProducerAssistantAi
+{
+    bool IsConfigured { get; }
+    Task<ProducerAssistantInterpretation> InterpretTextAsync(string text, Place place, CancellationToken ct = default);
+    Task<ProducerAssistantInterpretation> InterpretVoiceOggAsync(byte[] oggBytes, Place place, CancellationToken ct = default);
+}
+
+public sealed class GetProducerAgendaUseCase
+{
+    private readonly IProducerRepository _producerRepository;
+    private readonly ICatalogRepository _catalogRepository;
+    private readonly IClock _clock;
+
+    public GetProducerAgendaUseCase(
+        IProducerRepository producerRepository,
+        ICatalogRepository catalogRepository,
+        IClock clock)
+    {
+        _producerRepository = producerRepository;
+        _catalogRepository = catalogRepository;
+        _clock = clock;
+    }
+
+    public async Task<(Place? Place, string Text)> ExecuteAsync(long chatId, int days, CancellationToken ct = default)
+    {
+        var place = await _producerRepository.GetPlaceByTelegramChatIdAsync(chatId, ct);
+        if (place is null)
+            return (null, "⚠️ Tu chat aún no está vinculado a un establecimiento. Envía /start <codigo> primero.");
+
+        var city = await _catalogRepository.GetCityByIdAsync(place.CityId, ct);
+        var today = _clock.TodayInTimezone(city?.Timezone ?? "America/La_Paz");
+        var clampedDays = Math.Clamp(days, 1, 14);
+
+        var slots = await _producerRepository.GetProducerAgendaAsync(place.Id, today, clampedDays, ct);
+        var todayUpdate = await _producerRepository.GetTodayDailyUpdateAsync(place.Id, today, ct);
+
+        var text = ProducerAgendaFormatter.FormatAgenda(place, today, clampedDays, slots, todayUpdate);
+        return (place, text);
+    }
+}
+
+public sealed class CreateProducerUpdateDraftUseCase
+{
+    private readonly IProducerRepository _producerRepository;
+    private readonly ICatalogRepository _catalogRepository;
+    private readonly IClock _clock;
+
+    public CreateProducerUpdateDraftUseCase(
+        IProducerRepository producerRepository,
+        ICatalogRepository catalogRepository,
+        IClock clock)
+    {
+        _producerRepository = producerRepository;
+        _catalogRepository = catalogRepository;
+        _clock = clock;
+    }
+
+    public async Task<(Guid DraftId, string PreviewText)> ExecuteAsync(
+        Place place,
+        ProducerAssistantInterpretation parsed,
+        string source,
+        CancellationToken ct = default)
+    {
+        var city = await _catalogRepository.GetCityByIdAsync(place.CityId, ct);
+        var today = _clock.TodayInTimezone(city?.Timezone ?? "America/La_Paz");
+
+        var draftId = Guid.NewGuid();
+        var record = new ProducerDraftRecord(
+            draftId,
+            place.Id,
+            place.CityId,
+            today,
+            parsed.IsOpenToday,
+            parsed.CapacityOverride,
+            parsed.SpecialEs,
+            parsed.SpecialEn,
+            parsed.PriceCentavos,
+            parsed.AvailableUntil,
+            source,
+            parsed.Transcript,
+            "draft");
+
+        await _producerRepository.CreateDailyDraftAsync(record, ct);
+
+        var openText = parsed.IsOpenToday ? "✅ Abierto hoy" : "🔒 Cerrado hoy";
+        var capText = parsed.CapacityOverride.HasValue ? $"\n👥 Aforo hoy: {parsed.CapacityOverride} personas" : string.Empty;
+        var specEs = !string.IsNullOrWhiteSpace(parsed.SpecialEs) ? $"\n🔥 Especial (ES): {parsed.SpecialEs}" : string.Empty;
+        var specEn = !string.IsNullOrWhiteSpace(parsed.SpecialEn) ? $"\n🌎 English: {parsed.SpecialEn}" : string.Empty;
+        var price = parsed.PriceCentavos.HasValue ? $"\n💵 Precio: Bs {parsed.PriceCentavos.Value / 100m:0.##}" : string.Empty;
+        var until = parsed.AvailableUntil.HasValue ? $"\n⏰ Disponible hasta: {parsed.AvailableUntil.Value:HH\\:mm}" : string.Empty;
+
+        var preview = $"📝 Borrador listo para {place.NameEs} ({today:dd/MM}):\n{openText}{capText}{specEs}{specEn}{price}{until}\n\n🎙️ \"{parsed.Transcript}\"\n\n¿Publicamos esta actualización en el mapa en vivo?";
+        return (draftId, preview);
+    }
+}
+
+public sealed class PublishProducerUpdateUseCase
+{
+    private readonly IProducerRepository _producerRepository;
+    private readonly ICatalogRepository _catalogRepository;
+    private readonly IClock _clock;
+
+    public PublishProducerUpdateUseCase(
+        IProducerRepository producerRepository,
+        ICatalogRepository catalogRepository,
+        IClock clock)
+    {
+        _producerRepository = producerRepository;
+        _catalogRepository = catalogRepository;
+        _clock = clock;
+    }
+
+    public async Task<string> PublishDraftAsync(Guid draftId, long chatId, CancellationToken ct = default)
+    {
+        var place = await _producerRepository.GetPlaceByTelegramChatIdAsync(chatId, ct);
+        var draft = await _producerRepository.GetDailyDraftAsync(draftId, ct);
+        if (place is null || draft is null || draft.PlaceId != place.Id)
+            return "⚠️ Borrador no encontrado o no pertenece a tu establecimiento.";
+
+        var published = await _producerRepository.PublishDailyDraftAsync(draftId, ct);
+        return published
+            ? $"✅ ¡Publicado en el mapa en vivo! — {place.NameEs}"
+            : "ℹ️ Este borrador ya había sido procesado.";
+    }
+
+    public async Task<string> DiscardDraftAsync(Guid draftId, long chatId, CancellationToken ct = default)
+    {
+        var place = await _producerRepository.GetPlaceByTelegramChatIdAsync(chatId, ct);
+        var draft = await _producerRepository.GetDailyDraftAsync(draftId, ct);
+        if (place is null || draft is null || draft.PlaceId != place.Id)
+            return "⚠️ Borrador no encontrado.";
+
+        var discarded = await _producerRepository.DiscardDailyDraftAsync(draftId, ct);
+        return discarded
+            ? "🗑 Borrador descartado. No se hicieron cambios en el mapa."
+            : "ℹ️ Este borrador ya había sido procesado.";
+    }
+
+    public async Task<string> CloseTodayAsync(long chatId, CancellationToken ct = default)
+    {
+        var place = await _producerRepository.GetPlaceByTelegramChatIdAsync(chatId, ct);
+        if (place is null)
+            return "⚠️ Chat no vinculado a ningún establecimiento.";
+
+        var city = await _catalogRepository.GetCityByIdAsync(place.CityId, ct);
+        var today = _clock.TodayInTimezone(city?.Timezone ?? "America/La_Paz");
+        await _producerRepository.ClosePlaceTodayAsync(place.Id, place.CityId, today, ct);
+        return $"🔒 Cupos cerrados por el resto de hoy ({today:dd/MM}) para {place.NameEs}. Ya no recibirás nuevos grupos hoy.";
+    }
+}
