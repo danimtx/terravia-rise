@@ -9,15 +9,23 @@ ALTER TABLE public.cities
 ALTER TABLE public.places
   ADD COLUMN IF NOT EXISTS location geography(Point, 4326);
 
-ALTER TABLE public.places
-  DROP CONSTRAINT IF EXISTS chk_places_bolivia_bbox;
-ALTER TABLE public.places
-  ADD CONSTRAINT chk_places_bolivia_bbox CHECK (
-    location IS NULL OR (
-      ST_Y(location::geometry) BETWEEN -23.5 AND -9.5
-      AND ST_X(location::geometry) BETWEEN -70.0 AND -57.0
-    )
-  );
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'chk_places_bolivia_bbox'
+      AND conrelid = 'public.places'::regclass
+  ) THEN
+    ALTER TABLE public.places
+      ADD CONSTRAINT chk_places_bolivia_bbox CHECK (
+        location IS NULL OR (
+          ST_Y(location::geometry) BETWEEN -23.5 AND -9.5
+          AND ST_X(location::geometry) BETWEEN -70.0 AND -57.0
+        )
+      );
+  END IF;
+END
+$$;
 
 -- 3. Punto de cabecera y polilínea vial de cada línea de trufi/micro
 ALTER TABLE public.transport_lines

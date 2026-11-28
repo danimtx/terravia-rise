@@ -50,8 +50,7 @@ CREATE TABLE IF NOT EXISTS public.places (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
-DROP TRIGGER IF EXISTS trg_places_updated_at ON public.places;
-CREATE TRIGGER trg_places_updated_at
+CREATE OR REPLACE TRIGGER trg_places_updated_at
   BEFORE UPDATE ON public.places
   FOR EACH ROW
   EXECUTE FUNCTION public.set_updated_at();
@@ -104,8 +103,7 @@ CREATE TABLE IF NOT EXISTS public.itineraries (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
-DROP TRIGGER IF EXISTS trg_itineraries_updated_at ON public.itineraries;
-CREATE TRIGGER trg_itineraries_updated_at
+CREATE OR REPLACE TRIGGER trg_itineraries_updated_at
   BEFORE UPDATE ON public.itineraries
   FOR EACH ROW
   EXECUTE FUNCTION public.set_updated_at();
@@ -136,8 +134,7 @@ CREATE TABLE IF NOT EXISTS public.reservations (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
-DROP TRIGGER IF EXISTS trg_reservations_updated_at ON public.reservations;
-CREATE TRIGGER trg_reservations_updated_at
+CREATE OR REPLACE TRIGGER trg_reservations_updated_at
   BEFORE UPDATE ON public.reservations
   FOR EACH ROW
   EXECUTE FUNCTION public.set_updated_at();
@@ -179,8 +176,7 @@ CREATE TABLE IF NOT EXISTS public.place_daily_updates (
   UNIQUE (place_id, valid_date)
 );
 
-DROP TRIGGER IF EXISTS trg_place_daily_updates_updated_at ON public.place_daily_updates;
-CREATE TRIGGER trg_place_daily_updates_updated_at
+CREATE OR REPLACE TRIGGER trg_place_daily_updates_updated_at
   BEFORE UPDATE ON public.place_daily_updates
   FOR EACH ROW
   EXECUTE FUNCTION public.set_updated_at();

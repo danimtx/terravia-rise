@@ -32,43 +32,54 @@ ALTER TABLE public.place_daily_drafts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.place_daily_updates ENABLE ROW LEVEL SECURITY;
 
 -- Catálogo público (lectura abierta de registros activos)
-DROP POLICY IF EXISTS cities_select_public ON public.cities;
-CREATE POLICY cities_select_public ON public.cities
-  FOR SELECT TO anon, authenticated
-  USING (is_active = true);
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'cities' AND policyname = 'cities_select_public') THEN
+    CREATE POLICY cities_select_public ON public.cities
+      FOR SELECT TO anon, authenticated
+      USING (is_active = true);
+  END IF;
 
-DROP POLICY IF EXISTS places_select_public ON public.places;
-CREATE POLICY places_select_public ON public.places
-  FOR SELECT TO anon, authenticated
-  USING (is_active = true);
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'places' AND policyname = 'places_select_public') THEN
+    CREATE POLICY places_select_public ON public.places
+      FOR SELECT TO anon, authenticated
+      USING (is_active = true);
+  END IF;
 
-DROP POLICY IF EXISTS transport_lines_select_public ON public.transport_lines;
-CREATE POLICY transport_lines_select_public ON public.transport_lines
-  FOR SELECT TO anon, authenticated
-  USING (true);
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'transport_lines' AND policyname = 'transport_lines_select_public') THEN
+    CREATE POLICY transport_lines_select_public ON public.transport_lines
+      FOR SELECT TO anon, authenticated
+      USING (true);
+  END IF;
 
-DROP POLICY IF EXISTS transport_stops_select_public ON public.transport_stops;
-CREATE POLICY transport_stops_select_public ON public.transport_stops
-  FOR SELECT TO anon, authenticated
-  USING (true);
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'transport_stops' AND policyname = 'transport_stops_select_public') THEN
+    CREATE POLICY transport_stops_select_public ON public.transport_stops
+      FOR SELECT TO anon, authenticated
+      USING (true);
+  END IF;
 
--- Tablero en vivo "Hoy en la finca" (confirmadas por el productor)
-DROP POLICY IF EXISTS daily_updates_select_public ON public.place_daily_updates;
-CREATE POLICY daily_updates_select_public ON public.place_daily_updates
-  FOR SELECT TO anon, authenticated
-  USING (true);
+  -- Tablero en vivo "Hoy en la finca" (confirmadas por el productor)
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'place_daily_updates' AND policyname = 'daily_updates_select_public') THEN
+    CREATE POLICY daily_updates_select_public ON public.place_daily_updates
+      FOR SELECT TO anon, authenticated
+      USING (true);
+  END IF;
 
--- Reservas para Realtime: bloqueadas a 'anon' externo; visibles al token 'authenticated' del usuario técnico
-DROP POLICY IF EXISTS reservations_select_authenticated ON public.reservations;
-CREATE POLICY reservations_select_authenticated ON public.reservations
-  FOR SELECT TO authenticated
-  USING (auth_user_id IS NULL OR auth_user_id = (SELECT auth.uid()));
+  -- Reservas para Realtime: bloqueadas a 'anon' externo; visibles al token 'authenticated' del usuario técnico
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'reservations' AND policyname = 'reservations_select_authenticated') THEN
+    CREATE POLICY reservations_select_authenticated ON public.reservations
+      FOR SELECT TO authenticated
+      USING (auth_user_id IS NULL OR auth_user_id = (SELECT auth.uid()));
+  END IF;
 
--- Itinerarios autenticados
-DROP POLICY IF EXISTS itineraries_select_authenticated ON public.itineraries;
-CREATE POLICY itineraries_select_authenticated ON public.itineraries
-  FOR SELECT TO authenticated
-  USING (auth_user_id IS NULL OR auth_user_id = (SELECT auth.uid()));
+  -- Itinerarios autenticados
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'itineraries' AND policyname = 'itineraries_select_authenticated') THEN
+    CREATE POLICY itineraries_select_authenticated ON public.itineraries
+      FOR SELECT TO authenticated
+      USING (auth_user_id IS NULL OR auth_user_id = (SELECT auth.uid()));
+  END IF;
+END
+$$;
 
 -- place_daily_drafts queda SIN políticas (0 acceso externo)
 
