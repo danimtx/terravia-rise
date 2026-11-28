@@ -24,4 +24,10 @@ public sealed record TransportLine(
     TimeOnly LastReturnDeparture,
     int AvgDurationMin,
     IReadOnlyList<LatLng> Path,
-    IReadOnlyList<TransportStop> Stops);
+    IReadOnlyList<TransportStop> Stops,
+    string ServiceStatus = "normal",
+    string? StatusMessageEs = null,
+    string? StatusMessageEn = null)
+{
+    public bool IsOperational => string.Equals(ServiceStatus, "normal", StringComparison.OrdinalIgnoreCase);
+}

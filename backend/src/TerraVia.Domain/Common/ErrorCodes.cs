@@ -20,5 +20,9 @@ public static class ErrorCodes
     public const string CapacityExceeded = "CAPACITY_EXCEEDED";
     public const string ProducerNotLinked = "PRODUCER_NOT_LINKED";
     public const string ReservationsNotAccepted = "RESERVATIONS_NOT_ACCEPTED";
+    public const string TransitSuspended = "TRANSIT_SUSPENDED";
+    public const string ReservationNotConfirmed = "RESERVATION_NOT_CONFIRMED";
+    public const string ReservationAlreadyRated = "RESERVATION_ALREADY_RATED";
+    public const string TransportLineNotFound = "TRANSPORT_LINE_NOT_FOUND";
     public const string InternalError = "INTERNAL_ERROR";
 }

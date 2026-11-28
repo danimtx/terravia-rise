@@ -42,6 +42,14 @@ public interface IReservationRepository
         CancellationToken ct = default);
 
     Task<int> ExpirePendingReservationsAsync(TimeSpan maxAge, CancellationToken ct = default);
+
+    Task<(double NewRatingAvg, int NewRatingCount)> InsertPlaceRatingAsync(
+        Guid placeId,
+        Guid reservationId,
+        Guid clientSessionId,
+        int stars,
+        string? comment,
+        CancellationToken ct = default);
 }
 
 public interface INotificationProvider

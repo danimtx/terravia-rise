@@ -132,9 +132,13 @@ public sealed class CatalogRepository : ICatalogRepository
               ns.stop_id AS nearest_stop_id,
               ns.line_id AS nearest_line_id,
               ns.walk_min AS nearest_walk_min,
-              public.get_similar_places(p.id, 5) AS similar_place_ids
+              public.get_similar_places(p.id, 5) AS similar_place_ids,
+              p.rating_avg,
+              p.rating_count,
+              COALESCE(vc.confirmed_visitors_count, 0) AS confirmed_visitors_count
             FROM public.places p
             LEFT JOIN public.place_nearest_stop ns ON ns.place_id = p.id
+            LEFT JOIN public.place_visit_counts vc ON vc.place_id = p.id
             WHERE p.is_active = true
               AND (@CityId IS NULL OR p.city_id = @CityId)
             ORDER BY p.name_es;
@@ -171,9 +175,13 @@ public sealed class CatalogRepository : ICatalogRepository
               ns.stop_id AS nearest_stop_id,
               ns.line_id AS nearest_line_id,
               ns.walk_min AS nearest_walk_min,
-              public.get_similar_places(p.id, 5) AS similar_place_ids
+              public.get_similar_places(p.id, 5) AS similar_place_ids,
+              p.rating_avg,
+              p.rating_count,
+              COALESCE(vc.confirmed_visitors_count, 0) AS confirmed_visitors_count
             FROM public.places p
             LEFT JOIN public.place_nearest_stop ns ON ns.place_id = p.id
+            LEFT JOIN public.place_visit_counts vc ON vc.place_id = p.id
             WHERE p.id = @PlaceId
             LIMIT 1;
             """;
@@ -200,7 +208,10 @@ public sealed class CatalogRepository : ICatalogRepository
               l.last_departure,
               l.last_return_departure,
               l.avg_duration_min,
-              ST_AsGeoJSON(l.path::geometry) AS path_geojson
+              ST_AsGeoJSON(l.path::geometry) AS path_geojson,
+              l.service_status,
+              l.status_message_es,
+              l.status_message_en
             FROM public.transport_lines l
             WHERE l.city_id = @CityId
             ORDER BY l.id;
@@ -251,7 +262,10 @@ public sealed class CatalogRepository : ICatalogRepository
             l.LastReturnDeparture,
             l.AvgDurationMin,
             ParseGeoJsonLineString(l.PathGeojson),
-            stopsByLine.GetValueOrDefault(l.Id, Array.Empty<TransportStop>()))).ToList();
+            stopsByLine.GetValueOrDefault(l.Id, Array.Empty<TransportStop>()),
+            l.ServiceStatus ?? "normal",
+            l.StatusMessageEs,
+            l.StatusMessageEn)).ToList();
     }
 
     public async Task<IReadOnlyList<DailySpecial>> GetDailyUpdatesByCityAndDateAsync(string cityId, DateOnly date, CancellationToken ct = default)
@@ -419,6 +433,34 @@ public sealed class CatalogRepository : ICatalogRepository
             new CommandDefinition(sql, new { ClearItineraries = clearItineraries }, cancellationToken: ct));
     }
 
+    public async Task<bool> UpdateTransportLineStatusAsync(
+        string lineId,
+        string serviceStatus,
+        string? statusMessageEs,
+        string? statusMessageEn,
+        CancellationToken ct = default)
+    {
+        await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
+        const string sql = """
+            UPDATE public.transport_lines
+            SET service_status = @ServiceStatus,
+                status_message_es = @StatusMessageEs,
+                status_message_en = @StatusMessageEn
+            WHERE id = @LineId;
+            """;
+        var rows = await conn.ExecuteAsync(new CommandDefinition(
+            sql,
+            new
+            {
+                LineId = lineId,
+                ServiceStatus = serviceStatus,
+                StatusMessageEs = statusMessageEs,
+                StatusMessageEn = statusMessageEn
+            },
+            cancellationToken: ct));
+        return rows > 0;
+    }
+
     private static Place MapPlace(PlaceRow r) => new(
         r.Id,
         r.CityId,
@@ -441,7 +483,10 @@ public sealed class CatalogRepository : ICatalogRepository
         r.NearestStopId.HasValue && r.NearestLineId is not null
             ? new NearestStopInfo(r.NearestStopId.Value, r.NearestLineId, r.NearestWalkMin ?? 1)
             : null,
-        r.SimilarPlaceIds ?? Array.Empty<Guid>());
+        r.SimilarPlaceIds ?? Array.Empty<Guid>(),
+        r.RatingAvg,
+        r.RatingCount,
+        r.ConfirmedVisitorsCount);
 
     private static IReadOnlyList<LatLng> ParseGeoJsonLineString(string? geojson)
     {
@@ -509,6 +554,9 @@ public sealed class CatalogRepository : ICatalogRepository
         public string? NearestLineId { get; set; }
         public int? NearestWalkMin { get; set; }
         public Guid[]? SimilarPlaceIds { get; set; }
+        public double RatingAvg { get; set; } = 4.8;
+        public int RatingCount { get; set; }
+        public int ConfirmedVisitorsCount { get; set; }
     }
 
     private sealed class TransportLineRow
@@ -527,6 +575,9 @@ public sealed class CatalogRepository : ICatalogRepository
         public TimeOnly LastReturnDeparture { get; set; }
         public int AvgDurationMin { get; set; }
         public string? PathGeojson { get; set; }
+        public string? ServiceStatus { get; set; }
+        public string? StatusMessageEs { get; set; }
+        public string? StatusMessageEn { get; set; }
     }
 
     private sealed class TransportStopRow

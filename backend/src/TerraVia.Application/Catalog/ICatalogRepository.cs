@@ -69,4 +69,5 @@ public interface ICatalogRepository
     Task<int> UpdatePlaceEmbeddingAsync(Guid placeId, float[] embedding, string modelName, CancellationToken ct = default);
     Task<IReadOnlyList<InstitutionalStatRow>> GetInstitutionalStatsRowsAsync(string cityId, CancellationToken ct = default);
     Task<DemoResetResult> ResetDemoStateAsync(bool clearItineraries, CancellationToken ct = default);
+    Task<bool> UpdateTransportLineStatusAsync(string lineId, string serviceStatus, string? statusMessageEs, string? statusMessageEn, CancellationToken ct = default);
 }

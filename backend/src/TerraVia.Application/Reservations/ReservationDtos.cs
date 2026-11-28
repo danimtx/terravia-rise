@@ -99,3 +99,14 @@ public sealed record ProducerDecisionOutcome(
     bool AlreadyProcessed,
     string UpdatedMessageText,
     string CallbackToast);
+
+public sealed record RateReservationRequest(
+    int Stars,
+    string? Comment = null);
+
+public sealed record RateReservationResponse(
+    Guid ReservationId,
+    Guid PlaceId,
+    int Stars,
+    double NewRatingAvg,
+    int NewRatingCount);

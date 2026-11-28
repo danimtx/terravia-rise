@@ -60,6 +60,7 @@ public static class DependencyInjection
         services.AddScoped<GetCitiesUseCase>();
         services.AddScoped<GetCityStatsUseCase>();
         services.AddScoped<ResetDemoStateUseCase>();
+        services.AddScoped<SetTransportLineStatusUseCase>();
 
         return services;
     }
@@ -104,6 +105,7 @@ public static class DependencyInjection
         services.AddScoped<IReservationService>(sp => sp.GetRequiredService<CreateReservationUseCase>());
         services.AddScoped<ConfirmItineraryReservationsUseCase>();
         services.AddScoped<HandleProducerDecisionUseCase>();
+        services.AddScoped<RateReservationUseCase>();
         services.AddScoped<GetProducerAgendaUseCase>();
         services.AddScoped<CreateProducerUpdateDraftUseCase>();
         services.AddScoped<PublishProducerUpdateUseCase>();

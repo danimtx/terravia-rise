@@ -98,7 +98,7 @@ public static class StopReplanner
                 if (candidate.NearestStop is null || candidate.NearestStop.WalkMin > config.MaxTransitWalkMinutes)
                     continue;
 
-                if (!transportLines.TryGetValue(candidate.NearestStop.LineId, out var line))
+                if (!transportLines.TryGetValue(candidate.NearestStop.LineId, out var line) || !line.IsOperational)
                     continue;
 
                 var depCheck = partnerStop is not null ? oldStop.DepartureTime : oldStop.ArrivalTime.AddMinutes(candidate.AvgVisitMin);

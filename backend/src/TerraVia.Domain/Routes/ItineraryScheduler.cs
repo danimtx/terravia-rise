@@ -38,6 +38,9 @@ public static class ItineraryScheduler
     {
         TravelTimeModel.ValidateMobilityForPartySize(mobility, partySize);
 
+        var warnings = initialWarnings is not null ? initialWarnings.ToList() : new List<string>();
+        CollectTransitDisruptionWarningsOrThrow(mobility, transportLines, warnings);
+
         var day = date.DayOfWeek;
         var activePlaces = allPlaces
             .Where(p => !excludedPlaceIds.Contains(p.Id))
@@ -63,7 +66,6 @@ public static class ItineraryScheduler
 
         var usedIds = new HashSet<Guid>(excludedPlaceIds);
         var stops = new List<PlannedStop>();
-        var warnings = initialWarnings is not null ? initialWarnings.ToList() : new List<string>();
         var currentTime = startTime;
         var currentLocation = city.Center;
         string? currentLineId = null;
@@ -308,10 +310,12 @@ public static class ItineraryScheduler
     {
         TravelTimeModel.ValidateMobilityForPartySize(mobility, partySize);
 
+        var warnings = new List<string>();
+        CollectTransitDisruptionWarningsOrThrow(mobility, transportLines, warnings);
+
         var placeMap = allPlaces.ToDictionary(p => p.Id);
         var day = date.DayOfWeek;
         var stops = new List<PlannedStop>();
-        var warnings = new List<string>();
         var usedIds = new HashSet<Guid>(excludedPlaceIds);
         var currentTime = startTime;
         var currentLocation = city.Center;
@@ -322,7 +326,8 @@ public static class ItineraryScheduler
         for (var i = 0; i < aiChoices.Count; i++)
         {
             var choice = aiChoices[i];
-            if (!placeMap.TryGetValue(choice.PlaceId, out var place) || usedIds.Contains(place.Id))
+            if (!placeMap.TryGetValue(choice.PlaceId, out var place) || usedIds.Contains(place.Id) ||
+                IsOnSuspendedTransitLine(place, mobility, transportLines))
             {
                 repairs++;
                 continue;
@@ -334,6 +339,7 @@ public static class ItineraryScheduler
                 var choiceB = aiChoices[i + 1];
                 if (placeMap.TryGetValue(choiceB.PlaceId, out var placeB) &&
                     !usedIds.Contains(placeB.Id) &&
+                    !IsOnSuspendedTransitLine(placeB, mobility, transportLines) &&
                     place.Id != placeB.Id &&
                     partySize >= 8 &&
                     place.Location.DistanceKmTo(placeB.Location) <= config.SubgroupClusterMaxKm)
@@ -409,6 +415,44 @@ public static class ItineraryScheduler
             warnings);
     }
 
+    private static void CollectTransitDisruptionWarningsOrThrow(
+        string mobility,
+        IReadOnlyDictionary<string, TransportLine> transportLines,
+        List<string> warnings)
+    {
+        if (mobility != "transit" || transportLines.Count == 0)
+            return;
+
+        var suspended = transportLines.Values.Where(l => !l.IsOperational).ToList();
+        if (suspended.Count == 0)
+            return;
+
+        if (suspended.Count == transportLines.Count)
+        {
+            throw new DomainException(
+                422,
+                ErrorCodes.TransitSuspended,
+                "Transporte público suspendido hoy",
+                "Hoy no hay servicio de trufis/micros rurales por paro o bloqueo. Puedes cambiar a movilidad propia/taxi o consultar lugares cercanos.");
+        }
+
+        foreach (var line in suspended)
+        {
+            warnings.Add($"TRANSPORT_DISRUPTION: Línea {line.NameEs} sin servicio hoy ({line.StatusMessageEs ?? "Paro/Bloqueo"}) — recorrido calculado solo por rutas habilitadas.");
+        }
+    }
+
+    private static bool IsOnSuspendedTransitLine(
+        Place place,
+        string mobility,
+        IReadOnlyDictionary<string, TransportLine> transportLines)
+    {
+        if (mobility != "transit" || place.NearestStop is null)
+            return false;
+
+        return transportLines.TryGetValue(place.NearestStop.LineId, out var line) && !line.IsOperational;
+    }
+
     private static List<Place> FilterByMobilityAndReturn(
         IReadOnlyList<Place> places,
         string mobility,
@@ -425,7 +469,7 @@ public static class ItineraryScheduler
             if (p.NearestStop is null || p.NearestStop.WalkMin > config.MaxTransitWalkMinutes)
                 return false;
 
-            if (!transportLines.TryGetValue(p.NearestStop.LineId, out var line))
+            if (!transportLines.TryGetValue(p.NearestStop.LineId, out var line) || !line.IsOperational)
                 return false;
 
             return startTime >= line.FirstDeparture && startTime <= line.LastDeparture;

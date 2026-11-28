@@ -1,9 +1,11 @@
 .agents/
-docs/
 **/bin/
 **/obj/
 .vs/
 *.user
 .env
 backend/.env
+backend/src/TerraVia.Api/appsettings.json
+**/appsettings.Local.json
+!**/appsettings.example.json
 

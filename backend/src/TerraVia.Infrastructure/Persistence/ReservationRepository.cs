@@ -305,6 +305,61 @@ public sealed class ReservationRepository : IReservationRepository
             cancellationToken: ct));
     }
 
+    public async Task<(double NewRatingAvg, int NewRatingCount)> InsertPlaceRatingAsync(
+        Guid placeId,
+        Guid reservationId,
+        Guid clientSessionId,
+        int stars,
+        string? comment,
+        CancellationToken ct = default)
+    {
+        await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
+
+        const string insertSql = """
+            INSERT INTO public.place_ratings (
+              place_id, reservation_id, client_session_id, stars, comment, is_seed
+            )
+            VALUES (
+              @PlaceId, @ReservationId, @ClientSessionId, @Stars, @Comment, false
+            );
+            """;
+
+        try
+        {
+            await conn.ExecuteAsync(new CommandDefinition(
+                insertSql,
+                new
+                {
+                    PlaceId = placeId,
+                    ReservationId = reservationId,
+                    ClientSessionId = clientSessionId,
+                    Stars = stars,
+                    Comment = comment
+                },
+                cancellationToken: ct));
+        }
+        catch (Npgsql.PostgresException ex) when (ex.SqlState == "23505")
+        {
+            throw new DomainException(
+                409,
+                ErrorCodes.ReservationAlreadyRated,
+                "Reservation already rated",
+                $"Reservation '{reservationId}' has already been rated.");
+        }
+
+        const string summarySql = """
+            SELECT rating_avg, rating_count
+            FROM public.places
+            WHERE id = @PlaceId
+            LIMIT 1;
+            """;
+
+        var summary = await conn.QuerySingleAsync<(double RatingAvg, int RatingCount)>(
+            new CommandDefinition(summarySql, new { PlaceId = placeId }, cancellationToken: ct));
+
+        return (summary.RatingAvg, summary.RatingCount);
+    }
+
     private static async Task<int> GetEffectiveMaxCapacityAsync(
         Npgsql.NpgsqlConnection conn,
         Npgsql.NpgsqlTransaction tx,

@@ -40,7 +40,10 @@ public sealed record PlaceCatalogDto(
     IReadOnlyDictionary<string, IReadOnlyList<string[]>> OpeningHours,
     bool AcceptsReservations,
     NearestStopDto? NearestStop,
-    IReadOnlyList<Guid> SimilarPlaceIds);
+    IReadOnlyList<Guid> SimilarPlaceIds,
+    double RatingAvg = 4.8,
+    int RatingCount = 0,
+    int ConfirmedVisitorsCount = 0);
 
 public sealed record TransportStopDto(
     Guid Id,
@@ -62,7 +65,10 @@ public sealed record TransportLineDto(
     TimeOnly LastReturnDeparture,
     int AvgDurationMin,
     IReadOnlyList<LatLngDto> Path,
-    IReadOnlyList<TransportStopDto> Stops);
+    IReadOnlyList<TransportStopDto> Stops,
+    string ServiceStatus = "normal",
+    string? StatusMessageEs = null,
+    string? StatusMessageEn = null);
 
 public sealed record DailyUpdateDto(
     Guid Id,
@@ -73,7 +79,10 @@ public sealed record DailyUpdateDto(
     string? SpecialEs,
     string? SpecialEn,
     int? PriceCentavos,
-    TimeOnly? AvailableUntil);
+    TimeOnly? AvailableUntil)
+{
+    public bool IsFlashOffer => AvailableUntil.HasValue || PriceCentavos.HasValue;
+}
 
 public sealed record CityCatalogResponse(
     string CityId,
@@ -149,7 +158,10 @@ public sealed class GetCityCatalogUseCase
             p.OpeningHours.ToRawDictionary(),
             p.AcceptsReservations,
             p.NearestStop is null ? null : new NearestStopDto(p.NearestStop.StopId, p.NearestStop.LineId, p.NearestStop.WalkMin),
-            p.SimilarPlaceIds)).ToList();
+            p.SimilarPlaceIds,
+            p.RatingAvg,
+            p.RatingCount,
+            p.ConfirmedVisitorsCount)).ToList();
 
         var lines = loaded.TransportLines.Select(l => new TransportLineDto(
             l.Id,
@@ -164,7 +176,10 @@ public sealed class GetCityCatalogUseCase
             l.LastReturnDeparture,
             l.AvgDurationMin,
             l.Path.Select(LatLngDto.FromDomain).ToList(),
-            l.Stops.Select(s => new TransportStopDto(s.Id, s.Name, s.Sequence, s.MinutesFromOrigin, LatLngDto.FromDomain(s.Location))).ToList()))
+            l.Stops.Select(s => new TransportStopDto(s.Id, s.Name, s.Sequence, s.MinutesFromOrigin, LatLngDto.FromDomain(s.Location))).ToList(),
+            l.ServiceStatus,
+            l.StatusMessageEs,
+            l.StatusMessageEn))
             .ToList();
 
         var daily = loaded.DailyUpdates.Select(d => new DailyUpdateDto(
@@ -181,10 +196,69 @@ public sealed class GetCityCatalogUseCase
         return new CityCatalogResponse(cityId, version, _clock.UtcNow, places, lines, daily);
     }
 
-    private static string ComputeShortVersion(string cityId, DateOnly date, CatalogLoadResult loaded)
+    public static string ComputeShortVersion(string cityId, DateOnly date, CatalogLoadResult loaded)
     {
-        var raw = $"{cityId}:{date:yyyy-MM-dd}:{loaded.Places.Count}:{loaded.TransportLines.Count}:{loaded.DailyUpdates.Count}:{loaded.LatestModifiedUtc.ToUnixTimeMilliseconds()}";
+        var lineStatusSig = string.Join(",", loaded.TransportLines.Select(l => $"{l.Id}:{l.ServiceStatus}:{l.StatusMessageEs}"));
+        var ratingsSum = loaded.Places.Sum(p => p.RatingCount);
+        var visitorsSum = loaded.Places.Sum(p => p.ConfirmedVisitorsCount);
+        var raw = $"{cityId}:{date:yyyy-MM-dd}:{loaded.Places.Count}:{loaded.TransportLines.Count}:{loaded.DailyUpdates.Count}:{loaded.LatestModifiedUtc.ToUnixTimeMilliseconds()}:{lineStatusSig}:{ratingsSum}:{visitorsSum}";
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(raw));
         return Convert.ToHexString(hash[..4]).ToLowerInvariant();
+    }
+}
+
+public sealed record UpdateTransportStatusRequest(
+    string ServiceStatus,
+    string? StatusMessageEs = null,
+    string? StatusMessageEn = null);
+
+public sealed record UpdateTransportStatusResponse(
+    string LineId,
+    string ServiceStatus,
+    string? StatusMessageEs,
+    string? StatusMessageEn,
+    DateTimeOffset UpdatedAtUtc);
+
+public sealed class SetTransportLineStatusUseCase
+{
+    private readonly ICatalogRepository _catalogRepository;
+    private readonly IClock _clock;
+
+    public SetTransportLineStatusUseCase(ICatalogRepository catalogRepository, IClock clock)
+    {
+        _catalogRepository = catalogRepository;
+        _clock = clock;
+    }
+
+    public async Task<UpdateTransportStatusResponse> ExecuteAsync(
+        string lineId,
+        UpdateTransportStatusRequest request,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(lineId))
+            throw new DomainException(400, ErrorCodes.ValidationFailed, "Invalid lineId", "lineId is required.");
+
+        if (request.ServiceStatus is not ("normal" or "suspended"))
+            throw new DomainException(400, ErrorCodes.ValidationFailed, "Invalid serviceStatus", "serviceStatus must be 'normal' or 'suspended'.");
+
+        if (request.StatusMessageEs is { Length: > 160 } || request.StatusMessageEn is { Length: > 160 })
+            throw new DomainException(400, ErrorCodes.ValidationFailed, "Status message too long", "Status messages must be <= 160 characters.");
+
+        var updated = await _catalogRepository.UpdateTransportLineStatusAsync(
+            lineId.Trim(),
+            request.ServiceStatus,
+            request.StatusMessageEs?.Trim(),
+            request.StatusMessageEn?.Trim(),
+            ct);
+
+        if (!updated)
+            throw new DomainException(404, ErrorCodes.TransportLineNotFound, "Transport line not found", $"Transport line '{lineId}' does not exist.");
+
+        return new UpdateTransportStatusResponse(
+            lineId.Trim(),
+            request.ServiceStatus,
+            request.StatusMessageEs?.Trim(),
+            request.StatusMessageEn?.Trim(),
+            _clock.UtcNow);
     }
 }

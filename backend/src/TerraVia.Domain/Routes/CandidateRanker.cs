@@ -54,10 +54,17 @@ public static class CandidateRanker
                 ? 1.0
                 : Math.Clamp(1.0 - (pricePp / maxPpBudget), 0.0, 1.0);
 
+            var reputationBonus = place.RatingCount > 0 && place.IsSmallProducer
+                ? Math.Clamp((place.RatingAvg - 4.0) * 0.04, 0.0, 0.04)
+                : place.RatingCount > 0
+                    ? Math.Clamp((place.RatingAvg - 4.0) * 0.02, 0.0, 0.02)
+                    : 0.0;
+
             var total = config.WeightSemantic * semantic
                       + config.WeightProximity * proximity
                       + config.WeightFairness * fairness
-                      + config.WeightBudgetFit * budgetFit;
+                      + config.WeightBudgetFit * budgetFit
+                      + reputationBonus;
 
             ranked.Add(new RankedCandidate(place, semantic, proximity, fairness, budgetFit, total));
         }
@@ -66,6 +73,8 @@ public static class CandidateRanker
         {
             var cmp = b.TotalScore.CompareTo(a.TotalScore);
             if (cmp != 0) return cmp;
+            var ratingCmp = b.Place.RatingAvg.CompareTo(a.Place.RatingAvg);
+            if (ratingCmp != 0) return ratingCmp;
             return string.Compare(a.Place.NameEs, b.Place.NameEs, StringComparison.Ordinal);
         });
 

@@ -24,7 +24,10 @@ public sealed record Place(
     bool AcceptsReservations,
     long? ProducerTelegramChatId,
     NearestStopInfo? NearestStop,
-    IReadOnlyList<Guid> SimilarPlaceIds)
+    IReadOnlyList<Guid> SimilarPlaceIds,
+    double RatingAvg = 4.8,
+    int RatingCount = 0,
+    int ConfirmedVisitorsCount = 0)
 {
     public int EffectiveMaxCapacity(DailySpecial? dailyUpdate)
         => dailyUpdate?.CapacityOverride ?? MaxCapacity;

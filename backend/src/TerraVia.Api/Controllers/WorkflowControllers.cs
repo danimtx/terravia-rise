@@ -81,17 +81,20 @@ public sealed class ReservationsController : ControllerBase
 {
     private readonly CreateReservationUseCase _createReservation;
     private readonly GetReservationStatusUseCase _getReservationStatus;
+    private readonly RateReservationUseCase _rateReservation;
     private readonly ClientSessionContext _sessionContext;
     private readonly ISupabaseTokenBroker _tokenBroker;
 
     public ReservationsController(
         CreateReservationUseCase createReservation,
         GetReservationStatusUseCase getReservationStatus,
+        RateReservationUseCase rateReservation,
         ClientSessionContext sessionContext,
         ISupabaseTokenBroker tokenBroker)
     {
         _createReservation = createReservation;
         _getReservationStatus = getReservationStatus;
+        _rateReservation = rateReservation;
         _sessionContext = sessionContext;
         _tokenBroker = tokenBroker;
     }
@@ -111,6 +114,17 @@ public sealed class ReservationsController : ControllerBase
     {
         var sessionId = _sessionContext.RequireClientSessionId();
         return Ok(await _getReservationStatus.ExecuteAsync(reservationId, sessionId, ct));
+    }
+
+    [HttpPost("{reservationId:guid}/rating")]
+    public async Task<ActionResult<RateReservationResponse>> Rate(
+        Guid reservationId,
+        [FromBody] RateReservationRequest request,
+        CancellationToken ct)
+    {
+        var sessionId = _sessionContext.RequireClientSessionId();
+        var rated = await _rateReservation.ExecuteAsync(reservationId, request, sessionId, ct);
+        return StatusCode(201, rated);
     }
 }
 
@@ -156,15 +170,18 @@ public sealed class AdminController : ControllerBase
 {
     private readonly ResetDemoStateUseCase _resetDemo;
     private readonly RebuildEmbeddingsUseCase _rebuildEmbeddings;
+    private readonly SetTransportLineStatusUseCase _setTransportStatus;
     private readonly IOptions<AdminOptions> _adminOptions;
 
     public AdminController(
         ResetDemoStateUseCase resetDemo,
         RebuildEmbeddingsUseCase rebuildEmbeddings,
+        SetTransportLineStatusUseCase setTransportStatus,
         IOptions<AdminOptions> adminOptions)
     {
         _resetDemo = resetDemo;
         _rebuildEmbeddings = rebuildEmbeddings;
+        _setTransportStatus = setTransportStatus;
         _adminOptions = adminOptions;
     }
 
@@ -180,6 +197,16 @@ public sealed class AdminController : ControllerBase
     {
         RequireAdminKey();
         return Ok(await _rebuildEmbeddings.ExecuteAsync(ct));
+    }
+
+    [HttpPost("transport/{lineId}/status")]
+    public async Task<ActionResult<UpdateTransportStatusResponse>> UpdateTransportStatus(
+        string lineId,
+        [FromBody] UpdateTransportStatusRequest request,
+        CancellationToken ct)
+    {
+        RequireAdminKey();
+        return Ok(await _setTransportStatus.ExecuteAsync(lineId, request, ct));
     }
 
     private void RequireAdminKey()

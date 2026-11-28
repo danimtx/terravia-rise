@@ -474,3 +474,72 @@ public sealed class HandleProducerDecisionUseCase
         return new ProducerDecisionOutcome(false, msg, "❌ Rechazada y notificada");
     }
 }
+
+public sealed class RateReservationUseCase
+{
+    private readonly IReservationRepository _reservationRepository;
+
+    public RateReservationUseCase(IReservationRepository reservationRepository)
+    {
+        _reservationRepository = reservationRepository;
+    }
+
+    public async Task<RateReservationResponse> ExecuteAsync(
+        Guid reservationId,
+        RateReservationRequest request,
+        Guid clientSessionId,
+        CancellationToken ct = default)
+    {
+        if (request.Stars < 1 || request.Stars > 5)
+        {
+            throw new DomainException(
+                400,
+                ErrorCodes.ValidationFailed,
+                "Invalid stars rating",
+                "stars must be an integer between 1 and 5.");
+        }
+
+        if (request.Comment is { Length: > 160 })
+        {
+            throw new DomainException(
+                400,
+                ErrorCodes.ValidationFailed,
+                "Comment too long",
+                "comment must be at most 160 characters.");
+        }
+
+        var reservation = await _reservationRepository.GetByIdAsync(reservationId, ct);
+        if (reservation is null || reservation.ClientSessionId != clientSessionId)
+        {
+            throw new DomainException(
+                404,
+                ErrorCodes.ReservationNotFound,
+                "Reservation not found",
+                $"Reservation '{reservationId}' was not found.");
+        }
+
+        if (!string.Equals(reservation.Status, "confirmed", StringComparison.Ordinal))
+        {
+            throw new DomainException(
+                422,
+                ErrorCodes.ReservationNotConfirmed,
+                "Reservation not confirmed",
+                "Only confirmed reservations can be rated.");
+        }
+
+        var (newAvg, newCount) = await _reservationRepository.InsertPlaceRatingAsync(
+            reservation.PlaceId,
+            reservation.Id,
+            clientSessionId,
+            request.Stars,
+            request.Comment?.Trim(),
+            ct);
+
+        return new RateReservationResponse(
+            reservation.Id,
+            reservation.PlaceId,
+            request.Stars,
+            newAvg,
+            newCount);
+    }
+}
