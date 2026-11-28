@@ -138,16 +138,18 @@ class CatalogController extends Notifier<CatalogState> {
 
     state = state.copyWith(isLoading: state.catalog == null, clearError: true);
 
-    // 1. Refresh cities list silently in parallel.
-    try {
-      final remoteCities = await api.getCities();
-      if (remoteCities.isNotEmpty && _activeCityId == cityId) {
-        await cache.saveCities(remoteCities);
-        state = state.copyWith(cities: remoteCities);
+    // 1. Refresh cities list silently in parallel (do not block catalog fetch).
+    unawaited(() async {
+      try {
+        final remoteCities = await api.getCities();
+        if (remoteCities.isNotEmpty && _activeCityId == cityId) {
+          await cache.saveCities(remoteCities);
+          state = state.copyWith(cities: remoteCities);
+        }
+      } catch (_) {
+        // Keep cached or default cities.
       }
-    } catch (_) {
-      // Keep cached or default cities.
-    }
+    }());
 
     // 2. Refresh catalog with ETag conditional GET.
     try {

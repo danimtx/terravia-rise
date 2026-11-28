@@ -515,7 +515,14 @@ class _ExploreMapScreenState extends ConsumerState<ExploreMapScreen> {
                     ),
                     const SizedBox(height: 12),
 
-                    if (catalog == null && catalogState.errorMessage != null)
+                    if (catalog == null && catalogState.isLoading)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 28),
+                        child: Center(
+                          child: CircularProgressIndicator(strokeWidth: 2.2),
+                        ),
+                      )
+                    else if (catalog == null && catalogState.errorMessage != null)
                       _EmptyErrorCard(
                         message: catalogState.errorMessage!,
                         retryLabel: strings.retry,

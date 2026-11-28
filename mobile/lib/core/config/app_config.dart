@@ -48,15 +48,15 @@ abstract final class AppConfig {
         url.startsWith('http');
   }
 
-  /// Primary map tiles (Carto Voyager / light clean aesthetic, zero API keys).
+  /// Primary map tiles (OpenStreetMap standard, completely keyless and works on localhost/Web/Android).
   static const String mapTileUrlPrimary =
-      'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png';
-
-  /// Fallback OSM tiles if Carto CDN is unreachable.
-  static const String mapTileUrlFallback =
       'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 
-  static const List<String> mapTileSubdomains = ['a', 'b', 'c', 'd'];
+  /// Fallback Esri World Street tiles if OSM CDN is unreachable.
+  static const String mapTileUrlFallback =
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}';
+
+  static const List<String> mapTileSubdomains = [];
 
   static const String mapUserAgentPackageName = 'bo.terravia.app';
 
