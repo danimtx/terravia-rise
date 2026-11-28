@@ -132,13 +132,17 @@ final class AppStrings {
         _ => zone.replaceAll('_', ' '),
       };
 
-  // Origin regions
+  // Origin regions (all 9 Bolivian departments individually + international)
   String originRegionLabel(String region) => switch (region) {
+        'tarija' => 'Tarija',
         'santa_cruz' => 'Santa Cruz',
         'la_paz' => 'La Paz',
-        'tarija' => 'Tarija',
         'cochabamba' => 'Cochabamba',
         'chuquisaca' => 'Chuquisaca',
+        'oruro' => 'Oruro',
+        'potosi' => 'Potosí',
+        'beni' => 'Beni',
+        'pando' => 'Pando',
         'oruro_potosi' => 'Oruro / Potosí',
         'beni_pando' => 'Beni / Pando',
         'international' => pick('Exterior / Internacional', 'International'),
@@ -148,61 +152,63 @@ final class AppStrings {
   // Group types
   String groupTypeLabel(String groupType) => switch (groupType) {
         'independent' => pick('Independiente (1–6)', 'Independent (1–6)'),
-        'delegation' => pick('Delegación (7–60)', 'Delegation (7–60)'),
+        'delegation' => pick('Grupo (7–15)', 'Group (7–15)'),
         'operator' => pick('Operador', 'Tour Operator'),
         _ => groupType,
       };
 
   String groupTypeShort(String groupType) => switch (groupType) {
         'independent' => pick('Independientes', 'Independent'),
-        'delegation' => pick('Delegaciones', 'Delegations'),
+        'delegation' => pick('Grupos / Delegaciones', 'Groups / Delegations'),
         'operator' => pick('Operadores', 'Operators'),
         _ => groupType,
       };
 
   // Mobility
   String mobilityLabel(String mobility) => switch (mobility) {
-        'transit' => pick('Trufi Público', 'Public Trufi'),
-        'charter' => pick('Transporte Grupal Expreso', 'Group Charter Bus'),
-        'car' => pick('Auto / Taxi Propio', 'Private Car / Taxi'),
+        'transit' => pick('Transporte Público', 'Public Transport'),
+        'charter' => pick('Transporte Grupal', 'Group Transport'),
+        'car' => pick('Taxi / Auto Propio', 'Taxi / Own Car'),
         _ => mobility,
       };
 
   String mobilitySubtitle(String mobility) => switch (mobility) {
-        'transit' => pick('1–8 pax · Rutas rurales', '1–8 pax · Rural routes'),
-        'charter' => pick('7–60 pax · Minibús / Coaster', '7–60 pax · Minibus / Coaster'),
-        'car' => pick('1–10 pax · Movilidad propia', '1–10 pax · Own vehicle'),
+        'transit' => pick('Trufis y micros rurales económicos', 'Affordable rural trufis & buses'),
+        'charter' => pick('Coordinado para grupos grandes', 'Coordinated for larger groups'),
+        'car' => pick('Taxi compartido o vehículo particular', 'Shared taxi or private vehicle'),
         _ => '',
       };
 
   // Route Builder screen
   String get builderTitle => pick('Arma tu recorrido', 'Build your route');
   String get builderSubtitle => pick(
-        'Para parejas, delegaciones y operadores',
-        'For couples, delegations & tour operators',
+        'Personaliza fecha, horario y preferencias',
+        'Customize date, schedule & preferences',
       );
-  String get quickPresetsTitle => pick('Accesos rápidos de 1 toque', '1-tap quick presets');
-  String get presetDelegationTitle => pick('Delegación 24 pax', '24 pax Delegation');
-  String get presetDelegationSub => pick('Rotación P5 · Santa Cruz · Bs 2,400', 'P5 Rotation · Santa Cruz · Bs 2,400');
-  String get presetCoupleTitle => pick('Pareja en Trufi', 'Couple by Trufi');
-  String get presetCoupleSub => pick('Sin auto · La Paz · Bs 200', 'Car-free · La Paz · Bs 200');
-  String get presetForeignTitle => 'Foreign Visitors (EN)';
-  String get presetForeignSub => pick('4 pax · Inglés · Trufi · Bs 450', '4 pax · English · Trufi · Bs 450');
-  String get presetExpressTitle => pick('Ruta Express', 'Express Route');
-  String get presetExpressSub => pick('2.5 – 3 h · Salida inmediata', '2.5 – 3 h · Quick outing');
-
-  String get groupProfileLabel => pick('Perfil y tamaño del grupo', 'Group profile & size');
+  String get dateSectionLabel => pick('Fecha del recorrido', 'Trip date');
+  String get todayLabel => pick('Hoy', 'Today');
+  String get tomorrowLabel => pick('Mañana', 'Tomorrow');
+  String get pickDateLabel => pick('Otra fecha', 'Pick date');
+  String get todayMinTimeNotice => pick(
+        'Para hoy solo se muestran horarios disponibles desde la hora actual.',
+        'For today, only start times from the current time onward are available.',
+      );
+  String get tooLateTodayNotice => pick(
+        'Ya es muy tarde para iniciar hoy; se seleccionó mañana automáticamente.',
+        'It is too late to start today; tomorrow was automatically selected.',
+      );
+  String get groupProfileLabel => pick('Cantidad de personas (máx. 15)', 'Group size (max 15)');
   String peopleCountLabel(int n) => pick('$n ${n == 1 ? 'persona' : 'personas'}', '$n ${n == 1 ? 'guest' : 'guests'}');
   String get autoCharterNote => pick(
-        'Para grupos grandes se activa logística en minibús/expreso contratado (unidades de 15 pax) con margen grupal en paradas.',
-        'For large groups, chartered minibus logistics (15-pax units) with group stop buffers are automatically activated.',
+        'Para grupos de 9 a 15 personas coordinamos unidades adicionales automáticamente para respetar aforos.',
+        'For groups of 9–15 guests we automatically coordinate extra transport units to respect capacity.',
       );
-  String get originQuestion => pick('¿De dónde nos visitan?', 'Where are you visiting from?');
+  String get originQuestion => pick('¿De qué departamento nos visitan?', 'Where are you visiting from?');
   String get budgetTotalLabel => pick('Presupuesto total del grupo', 'Total group budget');
   String perPersonEquivalent(String formatted) => pick('Equivale a $formatted / persona', 'Equals $formatted / person');
-  String get scheduleLabel => pick('Ventana horaria', 'Time window');
-  String get startLabel => pick('Salida', 'Start');
-  String get endLabel => pick('Retorno', 'Return');
+  String get scheduleLabel => pick('Fecha y ventana horaria', 'Date & time window');
+  String get startLabel => pick('Hora de salida', 'Start time');
+  String get endLabel => pick('Hora de retorno', 'Return time');
   String get mobilitySectionLabel => pick('Movilidad', 'Mobility');
   String get intentLabel => pick('¿Qué experiencia buscan?', 'What experience are you looking for?');
   String get intentHint => pick(
@@ -211,8 +217,32 @@ final class AppStrings {
       );
   String get generateRouteCta => pick('Generar Recorrido Coordinado', 'Generate Coordinated Route');
   String get generatingRoute => pick('Calculando cupos, rutas y presupuesto...', 'Checking capacity, routes & budget...');
-  String get switchToCharterCta => pick('Cambiar a Transporte Grupal Expreso', 'Switch to Group Charter Bus');
-  String get switchToCarCta => pick('Recalcular en Taxi / Auto', 'Recalculate with Car / Taxi');
+  String get switchToCharterCta => pick('Ajustar movilidad grupal', 'Adjust group transport');
+  String get switchToCarCta => pick('Recalcular en Taxi / Auto', 'Recalculate with Taxi / Car');
+
+  // Mi Recorrido 2-tab split + Live Turn-by-Turn Navigation
+  String get itineraryTabDetails => pick('Detalle y Reservas', 'Details & Bookings');
+  String get itineraryTabLiveNav => pick('Guía en Vivo', 'Live Guide');
+  String bookingProgressSummary(int confirmed, int total) => pick(
+        '$confirmed de $total establecimientos confirmados',
+        '$confirmed of $total venues confirmed',
+      );
+  String pendingConfirmSummary(int pending) => pick(
+        'Faltan $pending por confirmar',
+        '$pending still awaiting confirmation',
+      );
+  String get navFollowingStreets => pick('Ruta por calles', 'Street route');
+  String get navCalculatingStreets => pick('Trazando ruta por calles...', 'Tracing street route...');
+  String get navNextDestination => pick('Próxima parada', 'Next stop');
+  String get navCenterGps => pick('Mi ubicación', 'My location');
+  String get navGpsActive => pick('GPS activo en vivo', 'Live GPS active');
+  String get navGpsOff => pick('Activar GPS en vivo', 'Enable live GPS');
+  String get navPrevStep => pick('Anterior', 'Previous');
+  String get navNextStep => pick('Siguiente paso', 'Next step');
+  String get navArrivedStop => pick('Ya llegué — Siguiente parada', 'Arrived — Next stop');
+  String get navRouteCompleted => pick('¡Recorrido completado!', 'Route completed!');
+  String headDirectionToward(String dir, String target) =>
+      pick('Avanza hacia el $dir rumbo a $target', 'Head $dir toward $target');
 
   // Active Itinerary screen
   String get emptyItineraryTitle => pick('Aún no tienes un recorrido activo', 'No active itinerary yet');
@@ -256,13 +286,25 @@ final class AppStrings {
       pick('Subgrupo $label ($pax pers.)', 'Subgroup $label ($pax pax)');
   String fullGroupBadge(int pax) => pick('Grupo Completo Reunido ($pax pers.)', 'Full Group Reunited ($pax pax)');
 
-  String get statusPending => pick('Esperando confirmación del anfitrión...', 'Waiting for host confirmation...');
+  String get statusPending => pick('Esperando respuesta del anfitrión', 'Waiting for host response');
   String get statusConfirmed => pick('Confirmado por el anfitrión', 'Confirmed by host');
   String get statusRejected => pick('Sin cupo — Reorganizado', 'No availability — Reorganized');
   String get statusRejectedManual => pick('Sin cupo — Cambia esta parada', 'No availability — Swap this stop');
+  String get statusExpired => pick('Sin respuesta (expirada)', 'No response (expired)');
+  String get statusCancelled => pick('Parada reemplazada', 'Stop replaced');
   String get statusUnbooked => pick('Listo para confirmar', 'Ready to confirm');
+  String get stopSyncedAfterReplan => pick(
+        'El recorrido ya se actualizó automáticamente con la última parada.',
+        'The itinerary was automatically synced with the latest stop.',
+      );
+  String get expiredActionHint => pick(
+        'Pasaron 15 min sin respuesta del anfitrión. Cambia esta parada en 1 toque.',
+        '15 min passed with no host reply. Swap this stop in 1 tap.',
+      );
 
   String get replanBannerTitle => pick('Contingencia resuelta automáticamente', 'Contingency resolved automatically');
+  String get assistantNoteTitle => pick('Nota del asistente TerraVia', 'TerraVia assistant note');
+  String get assistantAdjustmentTitle => pick('Ajuste de ruta · Asistente TerraVia', 'Route note · TerraVia assistant');
   String get notifyNewHostCta => pick('Enviar aviso al nuevo establecimiento', 'Notify new establishment');
   String get notifyingNewHost => pick('Enviando solicitud...', 'Sending request...');
   String get swapStopCta => pick('Cambiar parada', 'Swap stop');

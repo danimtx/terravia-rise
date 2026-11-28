@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-labelledby="tv-title tv-desc">
+  <title id="tv-title">TerraVia App Icon</title>
+  <desc id="tv-desc">Geometric emblem combining a crimson-coral winding valley path, location pin, and vineyard leaf on an obsidian canvas.</desc>
+  <defs>
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E1E26"/>
+      <stop offset="55%" stop-color="#15151A"/>
+      <stop offset="100%" stop-color="#101014"/>
+    </linearGradient>
+    <radialGradient id="ambient-glow" cx="76%" cy="22%" r="60%">
+      <stop offset="0%" stop-color="#E84355" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#F59E6C" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#15151A" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="pin-grad" x1="15%" y1="10%" x2="85%" y2="92%">
+      <stop offset="0%" stop-color="#FF7A59"/>
+      <stop offset="52%" stop-color="#E23B4E"/>
+      <stop offset="100%" stop-color="#A61D3A"/>
+    </linearGradient>
+    <linearGradient id="leaf-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#0E8C5B"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1024" height="1024" rx="228" fill="url(#bg-grad)"/>
+  <rect width="1024" height="1024" rx="228" fill="url(#ambient-glow)"/>
+
+  <!-- Subtle compass ring -->
+  <circle cx="512" cy="512" r="376" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="6"/>
+
+  <!-- Main geometric location pin silhouette -->
+  <path d="M512 190 C350 190 232 308 232 466 C232 634 402 764 491 846 C503 857 521 857 533 846 C622 764 792 634 792 466 C792 308 674 190 512 190 Z" fill="url(#pin-grad)"/>
+
+  <!-- Stylized winding valley road carved inside pin -->
+  <path d="M512 786 C496 704 426 664 440 590 C454 516 572 496 566 426 C562 384 538 358 512 352" fill="none" stroke="#FFF8F5" stroke-width="46" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Destination beacon dot -->
+  <circle cx="512" cy="352" r="56" fill="#17171B"/>
+  <circle cx="512" cy="352" r="28" fill="#FFF8F5"/>
+
+  <!-- Vineyard leaf crest accent -->
+  <path d="M622 250 C676 206 742 214 756 266 C714 316 654 316 622 250 Z" fill="url(#leaf-grad)"/>
+  <path d="M636 254 C676 256 708 250 740 264" fill="none" stroke="#ECFDF5" stroke-width="8" stroke-linecap="round" opacity="0.85"/>
+</svg>

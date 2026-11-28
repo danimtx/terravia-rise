@@ -1,5 +1,12 @@
 import 'catalog_models.dart';
 
+DateTime? _parseIsoDateTime(dynamic raw) {
+  if (raw == null) return null;
+  final s = raw.toString().trim();
+  if (s.isEmpty) return null;
+  return DateTime.tryParse(s)?.toUtc();
+}
+
 class AppSessionResponse {
   const AppSessionResponse({
     this.accessToken,
@@ -17,9 +24,7 @@ class AppSessionResponse {
       AppSessionResponse(
         accessToken: json['accessToken'] as String?,
         authUserId: json['authUserId'] as String?,
-        expiresAtUtc: json['expiresAtUtc'] != null
-            ? DateTime.tryParse(json['expiresAtUtc'].toString())
-            : null,
+        expiresAtUtc: _parseIsoDateTime(json['expiresAtUtc']),
         realtimeEnabled: json['realtimeEnabled'] as bool? ?? false,
       );
 }
@@ -43,6 +48,7 @@ class ReservationDto {
     this.notificationSent,
     this.producerRespondedAt,
     required this.updatedAt,
+    this.expiresAt,
   });
 
   final String reservationId;
@@ -62,6 +68,7 @@ class ReservationDto {
   final bool? notificationSent;
   final String? producerRespondedAt;
   final String updatedAt;
+  final DateTime? expiresAt;
 
   ItineraryReservationSummaryDto toSummary() => ItineraryReservationSummaryDto(
         reservationId: reservationId,
@@ -74,6 +81,7 @@ class ReservationDto {
         status: status,
         replacedByPlaceId: replacedByPlaceId,
         updatedAt: updatedAt,
+        expiresAt: expiresAt,
       );
 
   factory ReservationDto.fromJson(Map<String, dynamic> json) => ReservationDto(
@@ -94,6 +102,7 @@ class ReservationDto {
         notificationSent: json['notificationSent'] as bool?,
         producerRespondedAt: json['producerRespondedAt']?.toString(),
         updatedAt: json['updatedAt']?.toString() ?? '',
+        expiresAt: _parseIsoDateTime(json['expiresAt']),
       );
 }
 
@@ -109,6 +118,7 @@ class ItineraryReservationSummaryDto {
     required this.status,
     this.replacedByPlaceId,
     required this.updatedAt,
+    this.expiresAt,
   });
 
   final String reservationId;
@@ -121,6 +131,11 @@ class ItineraryReservationSummaryDto {
   final String status; // pending | confirmed | rejected | cancelled | expired
   final String? replacedByPlaceId;
   final String updatedAt;
+  final DateTime? expiresAt;
+
+  DateTime get updatedAtDateTime =>
+      _parseIsoDateTime(updatedAt) ??
+      DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
 
   factory ItineraryReservationSummaryDto.fromJson(Map<String, dynamic> json) =>
       ItineraryReservationSummaryDto(
@@ -134,24 +149,37 @@ class ItineraryReservationSummaryDto {
         status: json['status'] as String? ?? 'pending',
         replacedByPlaceId: json['replacedByPlaceId'] as String?,
         updatedAt: json['updatedAt']?.toString() ?? '',
+        expiresAt: _parseIsoDateTime(json['expiresAt']),
       );
 
   /// Parses Supabase Realtime `payload.newRecord` on table `reservations` (`snake_case`).
+  /// Computes `created_at + 15 min` for `expiresAt` when `status == 'pending'` and `expires_at` is absent.
   factory ItineraryReservationSummaryDto.fromRealtimeRecord(
     Map<String, dynamic> record,
-  ) =>
-      ItineraryReservationSummaryDto(
-        reservationId: (record['id'] ?? '').toString(),
-        stopOrder: (record['stop_order'] as num?)?.toInt(),
-        placeId: (record['place_id'] ?? '').toString(),
-        subgroupLabel: record['subgroup_label'] as String?,
-        partySize: (record['party_size'] as num?)?.toInt() ?? 1,
-        arrivalTime: normalizeTimeHhMm(record['arrival_time']) ?? '10:00',
-        departureTime: normalizeTimeHhMm(record['departure_time']) ?? '11:00',
-        status: (record['status'] ?? 'pending').toString(),
-        replacedByPlaceId: record['replaced_by_place_id']?.toString(),
-        updatedAt: (record['updated_at'] ?? '').toString(),
-      );
+  ) {
+    final status = (record['status'] ?? 'pending').toString();
+    DateTime? expiresAt = _parseIsoDateTime(record['expires_at']);
+    if (expiresAt == null && status == 'pending') {
+      final createdAt = _parseIsoDateTime(record['created_at']);
+      if (createdAt != null) {
+        expiresAt = createdAt.add(const Duration(minutes: 15));
+      }
+    }
+
+    return ItineraryReservationSummaryDto(
+      reservationId: (record['id'] ?? '').toString(),
+      stopOrder: (record['stop_order'] as num?)?.toInt(),
+      placeId: (record['place_id'] ?? '').toString(),
+      subgroupLabel: record['subgroup_label'] as String?,
+      partySize: (record['party_size'] as num?)?.toInt() ?? 1,
+      arrivalTime: normalizeTimeHhMm(record['arrival_time']) ?? '10:00',
+      departureTime: normalizeTimeHhMm(record['departure_time']) ?? '11:00',
+      status: status,
+      replacedByPlaceId: record['replaced_by_place_id']?.toString(),
+      updatedAt: (record['updated_at'] ?? '').toString(),
+      expiresAt: status == 'pending' ? expiresAt : null,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'reservationId': reservationId,
@@ -164,6 +192,7 @@ class ItineraryReservationSummaryDto {
         'status': status,
         'replacedByPlaceId': replacedByPlaceId,
         'updatedAt': updatedAt,
+        if (expiresAt != null) 'expiresAt': expiresAt!.toUtc().toIso8601String(),
       };
 }
 
@@ -245,6 +274,7 @@ class BatchReservationItemDto {
     required this.departureTime,
     required this.status,
     required this.notificationSent,
+    this.expiresAt,
   });
 
   final String reservationId;
@@ -256,6 +286,7 @@ class BatchReservationItemDto {
   final String departureTime;
   final String status;
   final bool notificationSent;
+  final DateTime? expiresAt;
 
   ItineraryReservationSummaryDto toSummary() => ItineraryReservationSummaryDto(
         reservationId: reservationId,
@@ -267,6 +298,10 @@ class BatchReservationItemDto {
         departureTime: departureTime,
         status: status,
         updatedAt: DateTime.now().toUtc().toIso8601String(),
+        expiresAt: expiresAt ??
+            (status == 'pending'
+                ? DateTime.now().toUtc().add(const Duration(minutes: 15))
+                : null),
       );
 
   factory BatchReservationItemDto.fromJson(Map<String, dynamic> json) =>
@@ -280,6 +315,7 @@ class BatchReservationItemDto {
         departureTime: normalizeTimeHhMm(json['departureTime']) ?? '11:00',
         status: json['status'] as String? ?? 'pending',
         notificationSent: json['notificationSent'] as bool? ?? false,
+        expiresAt: _parseIsoDateTime(json['expiresAt']),
       );
 }
 

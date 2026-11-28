@@ -1,15 +1,44 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:terravia_mobile/app.dart';
 import 'package:terravia_mobile/core/network/api_client.dart';
+import 'package:terravia_mobile/core/network/street_routing_service.dart';
 import 'package:terravia_mobile/core/storage/local_cache_store.dart';
 import 'package:terravia_mobile/features/explore/catalog_controller.dart';
 import 'package:terravia_mobile/models/catalog_models.dart';
 import 'package:terravia_mobile/models/itinerary_models.dart';
 import 'package:terravia_mobile/models/reservation_models.dart';
 import 'package:terravia_mobile/models/stats_models.dart';
+
+class _FakeStreetRoutingService extends StreetRoutingService {
+  @override
+  Future<StreetRouteData> fetchRoute(
+    List<LatLng> waypoints, {
+    List<String>? stopNames,
+  }) async =>
+      StreetRouteData(
+        points: waypoints.length >= 2
+            ? waypoints
+            : const [LatLng(-21.5355, -64.7296), LatLng(-21.6945, -64.6430)],
+        steps: const [
+          RouteNavStep(
+            legIndex: 0,
+            maneuverType: 'turn',
+            modifier: 'right',
+            roadName: 'Ruta al Valle de la Concepción',
+            distanceMeters: 450,
+            durationSeconds: 60,
+            location: LatLng(-21.6945, -64.6430),
+          ),
+        ],
+        totalDistanceMeters: 18400,
+        totalDurationSeconds: 1500,
+        isStreetSnapped: true,
+      );
+}
 
 class _CambiosFakeApiClient extends TerraViaApiClient {
   _CambiosFakeApiClient({
@@ -266,6 +295,8 @@ void main() {
           overrides: [
             sharedPreferencesProvider.overrideWithValue(prefs),
             terraViaApiClientProvider.overrideWithValue(fakeApi),
+            streetRoutingServiceProvider
+                .overrideWithValue(_FakeStreetRoutingService()),
           ],
           child: Consumer(
             builder: (context, ref, _) {
@@ -316,6 +347,8 @@ void main() {
       await tester.tap(find.text('Recalcular en Taxi / Auto'));
       await tester.pumpAndSettle();
       expect(fakeApi.lastGeneratedMobility, 'car');
+      expect(find.text('Detalle y Reservas'), findsOneWidget);
+      expect(find.text('Guía en Vivo'), findsWidgets);
       expect(
         find.text('Desvío preventivo por paro de transporte'),
         findsOneWidget,
@@ -327,7 +360,7 @@ void main() {
 
       await tester.drag(
         find.byType(CustomScrollView),
-        const Offset(0, -650),
+        const Offset(0, -720),
       );
       await tester.pumpAndSettle();
 
@@ -343,6 +376,14 @@ void main() {
       final updatedPlace = container.read(catalogProvider).catalog!.places.first;
       expect(updatedPlace.ratingAvg, 4.9);
       expect(updatedPlace.ratingCount, 11);
+
+      // 7. Switch to Live Guide tab (pinned top switcher) and verify turn-by-turn street instruction
+      await tester.tap(find.text('Guía en Vivo').last);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Gira a la derecha hacia Ruta al Valle de la Concepción'),
+        findsOneWidget,
+      );
     },
   );
 }

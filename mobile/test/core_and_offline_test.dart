@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:terravia_mobile/core/config/app_config.dart';
 import 'package:terravia_mobile/core/money/centavos_formatter.dart';
+import 'package:terravia_mobile/features/builder/route_builder_screen.dart';
 import 'package:terravia_mobile/features/itinerary/offline_stop_replacer.dart';
 import 'package:terravia_mobile/models/catalog_models.dart';
 import 'package:terravia_mobile/models/itinerary_models.dart';
@@ -14,6 +15,50 @@ void main() {
         'https://terravia-rise-api.onrender.com',
       );
       expect(AppConfig.apiBaseUrl.endsWith('/'), isFalse);
+    });
+  });
+
+  group('RouteScheduleHelper', () {
+    test('blocks past start times when selected date is today at 15:10', () {
+      final now = DateTime(2026, 11, 28, 15, 10);
+      final today = DateTime(2026, 11, 28);
+      final starts = RouteScheduleHelper.availableStartTimes(
+        selectedDate: today,
+        now: now,
+      );
+      expect(starts.first, '15:30');
+      expect(starts.contains('15:00'), isFalse);
+      expect(starts.contains('10:00'), isFalse);
+
+      final ends = RouteScheduleHelper.availableEndTimes('15:30');
+      expect(ends.first, '17:30');
+      expect(ends.last, '23:30');
+    });
+
+    test('allows full morning schedule for tomorrow', () {
+      final now = DateTime(2026, 11, 28, 15, 10);
+      final tomorrow = DateTime(2026, 11, 29);
+      final starts = RouteScheduleHelper.availableStartTimes(
+        selectedDate: tomorrow,
+        now: now,
+      );
+      expect(starts.first, '08:00');
+      expect(starts.contains('10:00'), isTrue);
+    });
+
+    test('maps all 9 separated Bolivian departments safely to backend enum', () {
+      expect(RouteScheduleHelper.toBackendOriginRegion('oruro'), 'oruro_potosi');
+      expect(RouteScheduleHelper.toBackendOriginRegion('potosi'), 'oruro_potosi');
+      expect(RouteScheduleHelper.toBackendOriginRegion('beni'), 'beni_pando');
+      expect(RouteScheduleHelper.toBackendOriginRegion('pando'), 'beni_pando');
+      expect(RouteScheduleHelper.toBackendOriginRegion('tarija'), 'tarija');
+    });
+
+    test('maps mobility for 1..15 guests safely to backend limits', () {
+      expect(RouteScheduleHelper.toBackendMobility(uiMobility: 'transit', partySize: 8), 'transit');
+      expect(RouteScheduleHelper.toBackendMobility(uiMobility: 'transit', partySize: 10), 'charter');
+      expect(RouteScheduleHelper.toBackendMobility(uiMobility: 'car', partySize: 10), 'car');
+      expect(RouteScheduleHelper.toBackendMobility(uiMobility: 'car', partySize: 15), 'charter');
     });
   });
 

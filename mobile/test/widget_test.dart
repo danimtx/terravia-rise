@@ -143,10 +143,13 @@ void main() {
       expect(find.text('Pulse'), findsOneWidget);
       expect(find.text('Don Benigno Family Vineyard'), findsOneWidget);
 
-      // Navigate to Build Route tab and test 24 pax delegation preset
+      // Navigate to Build Route tab and verify updated clean controls (no 1-tap presets, max 15 pax, 2 mobility options)
       await tester.tap(find.text('Build Route'));
       await tester.pumpAndSettle();
-      expect(find.text('24 pax Delegation'), findsOneWidget);
+      expect(find.text('Group size (max 15)'), findsOneWidget);
+      expect(find.text('24 pax Delegation'), findsNothing);
+      expect(find.text('Public Transport'), findsOneWidget);
+      expect(find.text('Taxi / Own Car'), findsOneWidget);
 
       // Navigate to Pulse institutional stats tab
       await tester.tap(find.text('Pulse'));

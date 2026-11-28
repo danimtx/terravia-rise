@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import '../../../core/i18n/app_strings.dart';
 import '../../../core/money/centavos_formatter.dart';
@@ -188,10 +189,25 @@ class _SubgroupUnitCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final name = strings.pick(stop.nameEs, stop.nameEn);
     final reason = strings.pick(stop.reasonEs, stop.reasonEn);
+    final isExpired = reservation?.status == 'expired';
+    final isManualRejected = reservation?.status == 'rejected' &&
+        (reservation?.replacedByPlaceId == null ||
+            reservation!.replacedByPlaceId!.isEmpty);
+    final emphasizeSwap = isExpired || isManualRejected;
 
     return Container(
       padding: const EdgeInsets.all(12),
-      decoration: TerraViaTheme.glassCard(radius: 18),
+      decoration: BoxDecoration(
+        color: TerraViaColors.surface,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: emphasizeSwap
+              ? const Color(0xFFFCA5A5)
+              : TerraViaColors.border,
+          width: emphasizeSwap ? 1.4 : 1.0,
+        ),
+        boxShadow: TerraViaTheme.cardShadow,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -238,6 +254,18 @@ class _SubgroupUnitCard extends StatelessWidget {
             reservation: reservation,
             strings: strings,
           ),
+          if (isExpired) ...[
+            const SizedBox(height: 6),
+            Text(
+              strings.expiredActionHint,
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: TerraViaColors.dangerText,
+                height: 1.25,
+              ),
+            ),
+          ],
           const SizedBox(height: 8),
           Wrap(
             spacing: 6,
@@ -249,6 +277,7 @@ class _SubgroupUnitCard extends StatelessWidget {
                     ? strings.swapStopOfflineCta
                     : strings.swapStopCta,
                 loading: isSwapping,
+                highlighted: emphasizeSwap,
                 onTap: onSwap,
               ),
               if (reservation?.status == 'confirmed')
@@ -272,7 +301,10 @@ class _SubgroupUnitCard extends StatelessWidget {
   }
 }
 
-/// Shared traffic-light pill for live reservation confirmation status.
+/// Shared traffic-light pill for live reservation confirmation status,
+/// covering all 5 backend statuses (`pending`, `confirmed`, `rejected`,
+/// `expired`, `cancelled`) and rendering a live `mm:ss` countdown when
+/// `pending` includes `expiresAt`.
 class ReservationStatusPill extends StatelessWidget {
   const ReservationStatusPill({
     super.key,
@@ -293,12 +325,17 @@ class ReservationStatusPill extends StatelessWidget {
           textColor: TerraViaColors.ecoText,
           icon: Icons.check_circle_rounded,
         ),
-      'pending' => SoftPillBadge(
-          label: strings.statusPending,
-          backgroundColor: TerraViaColors.warningBg,
-          textColor: TerraViaColors.warningText,
-          icon: Icons.hourglass_top_rounded,
-        ),
+      'pending' => reservation?.expiresAt != null
+          ? _PendingCountdownPill(
+              expiresAt: reservation!.expiresAt!,
+              label: strings.statusPending,
+            )
+          : SoftPillBadge(
+              label: strings.statusPending,
+              backgroundColor: TerraViaColors.warningBg,
+              textColor: TerraViaColors.warningText,
+              icon: Icons.hourglass_top_rounded,
+            ),
       'rejected' => SoftPillBadge(
           label: reservation?.replacedByPlaceId != null
               ? strings.statusRejected
@@ -306,6 +343,12 @@ class ReservationStatusPill extends StatelessWidget {
           backgroundColor: TerraViaColors.dangerBg,
           textColor: TerraViaColors.dangerText,
           icon: Icons.cancel_rounded,
+        ),
+      'expired' => SoftPillBadge(
+          label: strings.statusExpired,
+          backgroundColor: TerraViaColors.dangerBg,
+          textColor: TerraViaColors.dangerText,
+          icon: Icons.hourglass_disabled_rounded,
         ),
       _ => SoftPillBadge(
           label: strings.statusUnbooked,
@@ -317,48 +360,179 @@ class ReservationStatusPill extends StatelessWidget {
   }
 }
 
+class _PendingCountdownPill extends StatefulWidget {
+  const _PendingCountdownPill({
+    required this.expiresAt,
+    required this.label,
+  });
+
+  final DateTime expiresAt;
+  final String label;
+
+  @override
+  State<_PendingCountdownPill> createState() => _PendingCountdownPillState();
+}
+
+class _PendingCountdownPillState extends State<_PendingCountdownPill> {
+  Timer? _timer;
+  late Duration _remaining;
+
+  @override
+  void initState() {
+    super.initState();
+    _remaining = _computeRemaining();
+    _startTimerIfNeeded();
+  }
+
+  @override
+  void didUpdateWidget(covariant _PendingCountdownPill oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.expiresAt != widget.expiresAt) {
+      _remaining = _computeRemaining();
+      _timer?.cancel();
+      _timer = null;
+      _startTimerIfNeeded();
+    }
+  }
+
+  Duration _computeRemaining() {
+    final diff = widget.expiresAt.toUtc().difference(DateTime.now().toUtc());
+    return diff.isNegative ? Duration.zero : diff;
+  }
+
+  void _startTimerIfNeeded() {
+    if (_remaining <= Duration.zero) return;
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      final next = _computeRemaining();
+      if (!mounted) return;
+      setState(() => _remaining = next);
+      if (next <= Duration.zero) {
+        _timer?.cancel();
+        _timer = null;
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  String _formatMmSs(Duration d) {
+    final totalSeconds = d.inSeconds.clamp(0, 99 * 60 + 59);
+    final mins = (totalSeconds ~/ 60).toString().padLeft(2, '0');
+    final secs = (totalSeconds % 60).toString().padLeft(2, '0');
+    return '$mins:$secs';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final formatted = _formatMmSs(_remaining);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: TerraViaColors.warningBg,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(
+            Icons.hourglass_top_rounded,
+            size: 13.5,
+            color: TerraViaColors.warningText,
+          ),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              widget.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: TerraViaColors.warningText,
+                letterSpacing: -0.1,
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: TerraViaColors.warningText.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              formatted,
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w800,
+                color: TerraViaColors.warningText,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _CompactActionButton extends StatelessWidget {
   const _CompactActionButton({
     required this.icon,
     required this.label,
     required this.onTap,
     this.loading = false,
+    this.highlighted = false,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback? onTap;
   final bool loading;
+  final bool highlighted;
 
   @override
   Widget build(BuildContext context) {
+    final bgColor =
+        highlighted ? TerraViaColors.routeRed : TerraViaColors.surfaceSubtle;
+    final fgColor = highlighted ? Colors.white : TerraViaColors.inkPrimary;
+    final borderColor =
+        highlighted ? TerraViaColors.routeRed : TerraViaColors.border;
+
     return GestureDetector(
       onTap: loading ? null : onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
-          color: TerraViaColors.surfaceSubtle,
+          color: bgColor,
           borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: TerraViaColors.border),
+          border: Border.all(color: borderColor),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (loading)
-              const SizedBox(
+              SizedBox(
                 width: 12,
                 height: 12,
-                child: CircularProgressIndicator(strokeWidth: 1.8),
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.8,
+                  color: fgColor,
+                ),
               )
             else
-              Icon(icon, size: 13, color: TerraViaColors.inkPrimary),
+              Icon(icon, size: 13, color: fgColor),
             const SizedBox(width: 4),
             Text(
               label,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: TerraViaColors.inkPrimary,
+                fontWeight: highlighted ? FontWeight.w700 : FontWeight.w600,
+                color: fgColor,
               ),
             ),
           ],

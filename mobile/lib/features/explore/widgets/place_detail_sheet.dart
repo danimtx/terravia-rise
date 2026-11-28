@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/i18n/app_strings.dart';
 import '../../../core/money/centavos_formatter.dart';
 import '../../../core/theme/terravia_theme.dart';
+import '../../../core/widgets/terravia_svg_icons.dart';
 import '../../../core/widgets/terravia_top_controls.dart';
 import '../../../models/catalog_models.dart';
 
@@ -81,8 +82,9 @@ class PlaceDetailSheet extends StatelessWidget {
                         .withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(16),
                   ),
-                  child: Icon(
-                    categoryIcon(place.category),
+                  alignment: Alignment.center,
+                  child: TerraViaSvgIcon(
+                    TerraViaSvgIcons.forCategory(place.category),
                     color: categoryAccentColor(place.category),
                     size: 26,
                   ),

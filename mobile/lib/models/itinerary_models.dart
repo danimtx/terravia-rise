@@ -420,6 +420,12 @@ class RouteMetricsDto {
 }
 
 class ItineraryResponse {
+  static String? _trimmedOrNull(dynamic raw) {
+    if (raw == null) return null;
+    final text = raw.toString().trim();
+    return text.isEmpty ? null : text;
+  }
+
   const ItineraryResponse({
     required this.itineraryId,
     required this.engine,
@@ -439,6 +445,8 @@ class ItineraryResponse {
     required this.polyline,
     required this.summaryEs,
     required this.summaryEn,
+    this.assistantMessageEs,
+    this.assistantMessageEn,
     required this.metrics,
     required this.warnings,
   });
@@ -461,8 +469,37 @@ class ItineraryResponse {
   final List<LatLngDto> polyline;
   final String summaryEs;
   final String summaryEn;
+  final String? assistantMessageEs;
+  final String? assistantMessageEn;
   final RouteMetricsDto metrics;
   final List<String> warnings;
+
+  /// Returns the localized conversational note from the route assistant
+  /// (`es` -> `assistantMessageEs ?? assistantMessageEn`,
+  /// `en` -> `assistantMessageEn ?? assistantMessageEs`), or `null` if absent.
+  String? localizedAssistantMessage(String languageCode) {
+    final es = _trimmedOrNull(assistantMessageEs);
+    final en = _trimmedOrNull(assistantMessageEn);
+    if (languageCode == 'en') return en ?? es;
+    return es ?? en;
+  }
+
+  /// True when the itinerary carries warnings or the assistant message explains
+  /// a schedule/budget adjustment or unavailable requested stop.
+  bool isAssistantAdjustmentNote(String message) {
+    if (warnings.isNotEmpty) return true;
+    final lower = message.toLowerCase();
+    return lower.contains('lo siento') ||
+        lower.contains('no encontramos') ||
+        lower.contains('no pudimos') ||
+        lower.contains('no hay') ||
+        lower.contains('ajustamos') ||
+        lower.contains('sorry') ||
+        lower.contains("couldn't find") ||
+        lower.contains('could not find') ||
+        lower.contains('unable to') ||
+        lower.contains('adjusted');
+  }
 
   String get inferredMobility {
     if (stops.isNotEmpty) {
@@ -481,6 +518,8 @@ class ItineraryResponse {
     BudgetDto? budget,
     GuaranteesDto? guarantees,
     List<LatLngDto>? polyline,
+    String? assistantMessageEs,
+    String? assistantMessageEn,
     List<String>? warnings,
   }) =>
       ItineraryResponse(
@@ -502,6 +541,8 @@ class ItineraryResponse {
         polyline: polyline ?? this.polyline,
         summaryEs: summaryEs,
         summaryEn: summaryEn,
+        assistantMessageEs: assistantMessageEs ?? this.assistantMessageEs,
+        assistantMessageEn: assistantMessageEn ?? this.assistantMessageEn,
         metrics: metrics,
         warnings: warnings ?? this.warnings,
       );
@@ -533,6 +574,8 @@ class ItineraryResponse {
             .toList(),
         summaryEs: json['summaryEs'] as String? ?? '',
         summaryEn: json['summaryEn'] as String? ?? '',
+        assistantMessageEs: _trimmedOrNull(json['assistantMessageEs']),
+        assistantMessageEn: _trimmedOrNull(json['assistantMessageEn']),
         metrics: RouteMetricsDto.fromJson(
           json['metrics'] as Map<String, dynamic>? ?? const {},
         ),
@@ -560,6 +603,10 @@ class ItineraryResponse {
         'polyline': polyline.map((e) => e.toJson()).toList(),
         'summaryEs': summaryEs,
         'summaryEn': summaryEn,
+        if (assistantMessageEs != null)
+          'assistantMessageEs': assistantMessageEs,
+        if (assistantMessageEn != null)
+          'assistantMessageEn': assistantMessageEn,
         'metrics': metrics.toJson(),
         'warnings': warnings,
       };
@@ -580,7 +627,7 @@ class ReplanStopRequest {
 
   Map<String, dynamic> toJson() => {
         'rejectedPlaceId': rejectedPlaceId,
-        if (subgroupLabel != null) 'subgroupLabel': subgroupLabel,
+        'subgroupLabel': subgroupLabel,
         if (reason != null) 'reason': reason,
         'autoDispatchNotification': autoDispatchNotification,
       };

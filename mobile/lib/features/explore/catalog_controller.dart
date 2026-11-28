@@ -142,8 +142,10 @@ class CatalogController extends Notifier<CatalogState> {
     unawaited(() async {
       try {
         final remoteCities = await api.getCities();
+        if (!ref.mounted) return;
         if (remoteCities.isNotEmpty && _activeCityId == cityId) {
           await cache.saveCities(remoteCities);
+          if (!ref.mounted) return;
           state = state.copyWith(cities: remoteCities);
         }
       } catch (_) {
@@ -155,10 +157,11 @@ class CatalogController extends Notifier<CatalogState> {
     try {
       final etag = forceRefresh ? null : cache.getCatalogEtag(cityId);
       final result = await api.getCityCatalog(cityId, ifNoneMatch: etag);
-      if (_activeCityId != cityId) return;
+      if (!ref.mounted || _activeCityId != cityId) return;
 
       if (!result.notModified && result.catalog != null) {
         await cache.saveCatalog(result.catalog!, etag: result.etag);
+        if (!ref.mounted) return;
         state = state.copyWith(
           catalog: result.catalog,
           isLoading: false,
@@ -176,7 +179,7 @@ class CatalogController extends Notifier<CatalogState> {
       }
       ref.read(appSettingsProvider.notifier).setOfflineOverride(false);
     } on TerraViaApiException catch (e) {
-      if (_activeCityId != cityId) return;
+      if (!ref.mounted || _activeCityId != cityId) return;
       if (e.isNetworkError) {
         ref.read(appSettingsProvider.notifier).setOfflineOverride(true);
       }
@@ -186,7 +189,7 @@ class CatalogController extends Notifier<CatalogState> {
         errorMessage: state.catalog == null ? e.message : null,
       );
     } catch (e) {
-      if (_activeCityId != cityId) return;
+      if (!ref.mounted || _activeCityId != cityId) return;
       state = state.copyWith(
         isLoading: false,
         isFromCache: state.catalog != null,

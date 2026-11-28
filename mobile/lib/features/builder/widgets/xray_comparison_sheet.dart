@@ -7,6 +7,7 @@ import '../../../core/state/app_settings_controller.dart';
 import '../../../core/theme/terravia_theme.dart';
 import '../../../models/itinerary_models.dart';
 import '../../itinerary/itinerary_controller.dart';
+import '../../itinerary/widgets/assistant_message_card.dart';
 
 /// Live side-by-side X-Ray Comparator modal comparing Hybrid RAG AI vs. Baseline
 /// executed on the exact same `RouteRequest`.
@@ -266,6 +267,16 @@ class _EngineColumnCard extends StatelessWidget {
             textColor: isAi ? Colors.white : TerraViaColors.inkSecondary,
             icon: isAi ? Icons.auto_awesome_rounded : Icons.memory_rounded,
           ),
+          if (itinerary.localizedAssistantMessage(strings.lang.code)
+              case final assistantMsg?) ...[
+            const SizedBox(height: 10),
+            AssistantMessageCard(
+              message: assistantMsg,
+              strings: strings,
+              isAdjustment: itinerary.isAssistantAdjustmentNote(assistantMsg),
+              compact: true,
+            ),
+          ],
           const SizedBox(height: 12),
 
           // 1. Stops & distribution
