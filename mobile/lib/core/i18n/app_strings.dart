@@ -73,8 +73,24 @@ final class AppStrings {
       pick('A $min min a pie de $stopName', '$min min walk to $stopName');
   String get includeInRoute => pick('Incluir / Armar ruta aquí', 'Include / Plan route here');
   String get acceptsDirectConfirm => pick('Confirmación directa con anfitrión', 'Direct host confirmation');
+  String get directConfirmShort => pick('Confirmación directa', 'Direct confirm');
   String availableUntilLabel(String hhmm) => pick('Hasta las $hhmm', 'Until $hhmm');
+  String flashAvailableWindow(String hhmm, String priceFormatted, String? oldPriceFormatted) {
+    if (oldPriceFormatted != null) {
+      return pick(
+        'Disponible hoy hasta las $hhmm — $priceFormatted (antes $oldPriceFormatted)',
+        'Available today until $hhmm — $priceFormatted (was $oldPriceFormatted)',
+      );
+    }
+    return pick(
+      'Disponible hoy hasta las $hhmm — $priceFormatted',
+      'Available today until $hhmm — $priceFormatted',
+    );
+  }
+  String saveAmountLabel(String savedFormatted) => pick('Ahorras $savedFormatted', 'Save $savedFormatted');
   String beforePriceLabel(String formatted) => pick('antes $formatted', 'was $formatted');
+  String moreSuspendedLines(int extraCount) => pick('+$extraCount tramo(s) afectado(s)', '+$extraCount affected route(s)');
+  String get transportDisruptionTitle => pick('Desvío preventivo por paro de transporte', 'Preventive detour due to transit strike');
   String get lastReturnGuaranteed => pick('Último retorno garantizado', 'Last guaranteed return');
   String everyMinutes(int min) => pick('cada $min min', 'every $min min');
   String get originTerminal => pick('Cabecera de salida', 'Departure hub');

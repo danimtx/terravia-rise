@@ -74,6 +74,9 @@ class _ExploreMapScreenState extends ConsumerState<ExploreMapScreen> {
     list.sort((a, b) {
       final ua = catalog.dailyUpdateForPlace(a.id);
       final ub = catalog.dailyUpdateForPlace(b.id);
+      final aOpen = (ua == null || ua.isOpenToday) ? 1 : 0;
+      final bOpen = (ub == null || ub.isOpenToday) ? 1 : 0;
+      if (bOpen != aOpen) return bOpen.compareTo(aOpen);
       final aFlash = (ua != null && ua.isOpenToday && (ua.hasSpecialText || ua.isFlashOffer)) ? 1 : 0;
       final bFlash = (ub != null && ub.isOpenToday && (ub.hasSpecialText || ub.isFlashOffer)) ? 1 : 0;
       if (bFlash != aFlash) return bFlash.compareTo(aFlash);
@@ -144,20 +147,74 @@ class _ExploreMapScreenState extends ConsumerState<ExploreMapScreen> {
     );
   }
 
-  Future<void> _triggerExpressRoute(AppStrings strings) async {
+  Future<void> _triggerExpressRoute(
+    AppStrings strings, {
+    String mobility = 'transit',
+  }) async {
     final settings = ref.read(appSettingsProvider);
     final ok = await ref.read(itineraryProvider.notifier).generateExpressRoute(
           cityId: settings.selectedCityId,
           languageCode: settings.language.code,
+          mobility: mobility,
         );
     if (!ok && mounted) {
       final err = ref.read(itineraryProvider).lastError;
+      if (err?.code == 'TRANSIT_SUSPENDED') {
+        _showTransitSuspendedDialog(strings, err?.message);
+        return;
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(strings.errorMessageForCode(err?.code, err?.message)),
         ),
       );
     }
+  }
+
+  void _showTransitSuspendedDialog(AppStrings strings, String? rawDetail) {
+    final friendly = strings.errorMessageForCode('TRANSIT_SUSPENDED', rawDetail);
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: Row(
+          children: [
+            const Icon(
+              Icons.warning_amber_rounded,
+              color: TerraViaColors.dangerText,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                strings.serviceSuspended,
+                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
+        ),
+        content: Text(friendly),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(strings.pick('Cerrar', 'Close')),
+          ),
+          OutlinedButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              _triggerExpressRoute(strings, mobility: 'charter');
+            },
+            child: Text(strings.mobilityLabel('charter')),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.of(ctx).pop();
+              _triggerExpressRoute(strings, mobility: 'car');
+            },
+            child: Text(strings.switchToCarCta),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -301,6 +358,7 @@ class _ExploreMapScreenState extends ConsumerState<ExploreMapScreen> {
                     const SizedBox(height: 8),
                     _StrikeAlertFloatingBanner(
                       line: suspendedLines.first,
+                      extraSuspendedCount: suspendedLines.length - 1,
                       strings: strings,
                       onTap: () =>
                           _openTransportSheet(suspendedLines.first, strings),
@@ -409,7 +467,7 @@ class _ExploreMapScreenState extends ConsumerState<ExploreMapScreen> {
                       ),
                       const SizedBox(height: 10),
                       SizedBox(
-                        height: 124,
+                        height: 148,
                         child: ListView.separated(
                           scrollDirection: Axis.horizontal,
                           itemCount: flashDeals.length,
@@ -660,11 +718,13 @@ class _FilterChipPill extends StatelessWidget {
 class _StrikeAlertFloatingBanner extends StatelessWidget {
   const _StrikeAlertFloatingBanner({
     required this.line,
+    required this.extraSuspendedCount,
     required this.strings,
     required this.onTap,
   });
 
   final TransportLineDto line;
+  final int extraSuspendedCount;
   final AppStrings strings;
   final VoidCallback onTap;
 
@@ -672,6 +732,9 @@ class _StrikeAlertFloatingBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final msg = strings.pickNullable(line.statusMessageEs, line.statusMessageEn) ??
         strings.noTransitLineNotice;
+    final extraSuffix = extraSuspendedCount > 0
+        ? ' (${strings.moreSuspendedLines(extraSuspendedCount)})'
+        : '';
     return GestureDetector(
       onTap: onTap,
       child: Container(
@@ -693,7 +756,7 @@ class _StrikeAlertFloatingBanner extends StatelessWidget {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                '${strings.strikeAlertPrefix} $msg — ${strings.noTransitLineNotice}',
+                '${strings.strikeAlertPrefix} $msg — ${strings.noTransitLineNotice}$extraSuffix',
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
@@ -830,11 +893,13 @@ class _FlashDealCard extends StatelessWidget {
     final effectivePrice = update.priceCentavos ?? place.pricePerPersonCentavos;
     final hasDiscount = update.priceCentavos != null &&
         update.priceCentavos! < place.pricePerPersonCentavos;
+    final savedCentavos =
+        hasDiscount ? (place.pricePerPersonCentavos - effectivePrice) : 0;
 
     return GestureDetector(
       onTap: onTap,
       child: Container(
-        width: 248,
+        width: 268,
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           gradient: const LinearGradient(
@@ -863,13 +928,32 @@ class _FlashDealCard extends StatelessWidget {
                   icon: Icons.local_fire_department_rounded,
                 ),
                 const Spacer(),
-                Text(
-                  CentavosFormatter.formatBs(effectivePrice),
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: TerraViaColors.inkPrimary,
-                  ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      CentavosFormatter.formatBs(effectivePrice),
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        color: TerraViaColors.inkPrimary,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    if (hasDiscount)
+                      Text(
+                        strings.beforePriceLabel(
+                          CentavosFormatter.formatBs(
+                            place.pricePerPersonCentavos,
+                          ),
+                        ),
+                        style: const TextStyle(
+                          fontSize: 10.5,
+                          color: TerraViaColors.inkTertiary,
+                          decoration: TextDecoration.lineThrough,
+                        ),
+                      ),
+                  ],
                 ),
               ],
             ),
@@ -889,11 +973,15 @@ class _FlashDealCard extends StatelessWidget {
               child: Text(
                 special.isNotEmpty
                     ? special
-                    : (hasDiscount
-                        ? strings.beforePriceLabel(
-                            CentavosFormatter.formatBs(
-                              place.pricePerPersonCentavos,
-                            ),
+                    : (update.availableUntil != null
+                        ? strings.flashAvailableWindow(
+                            update.availableUntil!,
+                            CentavosFormatter.formatBs(effectivePrice),
+                            hasDiscount
+                                ? CentavosFormatter.formatBs(
+                                    place.pricePerPersonCentavos,
+                                  )
+                                : null,
                           )
                         : strings.zoneLabel(place.zone)),
                 maxLines: 2,
@@ -901,9 +989,21 @@ class _FlashDealCard extends StatelessWidget {
                 style: const TextStyle(
                   fontSize: 12,
                   color: TerraViaColors.inkSecondary,
+                  height: 1.25,
                 ),
               ),
             ),
+            if (hasDiscount) ...[
+              const SizedBox(height: 4),
+              SoftPillBadge(
+                label: strings.saveAmountLabel(
+                  CentavosFormatter.formatBs(savedCentavos),
+                ),
+                backgroundColor: TerraViaColors.ecoBg,
+                textColor: TerraViaColors.ecoText,
+                icon: Icons.local_offer_rounded,
+              ),
+            ],
           ],
         ),
       ),
@@ -935,6 +1035,9 @@ class _PlaceDiscoveryCard extends StatelessWidget {
         (hasFlash && dailyUpdate!.priceCentavos != null)
             ? dailyUpdate!.priceCentavos!
             : place.pricePerPersonCentavos;
+    final hasDiscount = hasFlash &&
+        dailyUpdate!.priceCentavos != null &&
+        dailyUpdate!.priceCentavos! < place.pricePerPersonCentavos;
     final effectiveCap = dailyUpdate?.capacityOverride ?? place.maxCapacity;
     final accent = categoryAccentColor(place.category);
 
@@ -974,7 +1077,7 @@ class _PlaceDiscoveryCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 3),
                     Text(
-                      '${strings.zoneLabel(place.zone)} · ${strings.maxCapacityLabel(effectiveCap)}',
+                      '${strings.zoneLabel(place.zone)} · ${strings.categoryLabel(place.category)}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -982,7 +1085,7 @@ class _PlaceDiscoveryCard extends StatelessWidget {
                         color: TerraViaColors.inkSecondary,
                       ),
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 5),
                     Row(
                       children: [
                         const Icon(
@@ -1021,6 +1124,42 @@ class _PlaceDiscoveryCard extends StatelessWidget {
                         ),
                       ],
                     ),
+                    const SizedBox(height: 5),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          strings.maxCapacityLabel(effectiveCap),
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: TerraViaColors.inkTertiary,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        if (place.acceptsReservations)
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.verified_rounded,
+                                size: 12,
+                                color: TerraViaColors.ecoText,
+                              ),
+                              const SizedBox(width: 3),
+                              Text(
+                                strings.directConfirmShort,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: TerraViaColors.ecoText,
+                                ),
+                              ),
+                            ],
+                          ),
+                      ],
+                    ),
                   ],
                 ),
               ),
@@ -1037,6 +1176,17 @@ class _PlaceDiscoveryCard extends StatelessWidget {
                       fontFeatures: [FontFeature.tabularFigures()],
                     ),
                   ),
+                  if (hasDiscount)
+                    Text(
+                      strings.beforePriceLabel(
+                        CentavosFormatter.formatBs(place.pricePerPersonCentavos),
+                      ),
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        color: TerraViaColors.inkTertiary,
+                        decoration: TextDecoration.lineThrough,
+                      ),
+                    ),
                   const SizedBox(height: 6),
                   if (isClosed)
                     SoftPillBadge(
@@ -1046,7 +1196,11 @@ class _PlaceDiscoveryCard extends StatelessWidget {
                     )
                   else if (hasFlash)
                     SoftPillBadge(
-                      label: strings.todayOnFarm,
+                      label: dailyUpdate!.availableUntil != null
+                          ? strings.availableUntilLabel(
+                              dailyUpdate!.availableUntil!,
+                            )
+                          : strings.todayOnFarm,
                       backgroundColor: TerraViaColors.flashBgStart,
                       textColor: TerraViaColors.flashText,
                       gradient: const LinearGradient(
