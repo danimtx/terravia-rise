@@ -240,7 +240,16 @@ final class AppStrings {
   String get navPrevStep => pick('Anterior', 'Previous');
   String get navNextStep => pick('Siguiente paso', 'Next step');
   String get navArrivedStop => pick('Ya llegué — Siguiente parada', 'Arrived — Next stop');
+  String get navFinishRoute => pick('Terminar recorrido', 'Finish route');
   String get navRouteCompleted => pick('¡Recorrido completado!', 'Route completed!');
+  String get navAutoCompletedSubtitle => pick(
+        'Llegaste al destino final de tu recorrido automáticamente.',
+        'You reached the final destination of your route automatically.',
+      );
+  String get navRouteFinishedSnack => pick(
+        'Recorrido terminado. ¡Gracias por viajar con TerraVia!',
+        'Route finished. Thanks for traveling with TerraVia!',
+      );
   String headDirectionToward(String dir, String target) =>
       pick('Avanza hacia el $dir rumbo a $target', 'Head $dir toward $target');
 
@@ -259,6 +268,7 @@ final class AppStrings {
       );
   String get confirmingAll => pick('Enviando solicitudes en paralelo...', 'Sending parallel requests...');
   String get allConfirmedBanner => pick('Todo el recorrido confirmado', 'Entire route confirmed');
+  String get confirmSavedBanner => pick('Recorrido confirmado y guardado', 'Route confirmed and saved');
   String get liveTrafficLight => pick('Semáforo en vivo', 'Live traffic light');
   String get totalBudget => pick('Total', 'Total');
   String get transportCost => pick('Transporte', 'Transport');

@@ -1,7 +1,9 @@
-import 'package:material_ui/material_ui.dart';
+import 'dart:async';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:material_ui/material_ui.dart';
 import '../../core/config/app_config.dart';
 import '../../core/i18n/app_strings.dart';
 import '../../core/money/centavos_formatter.dart';
@@ -22,6 +24,70 @@ import 'widgets/rating_modal_sheet.dart';
 import 'widgets/replan_alert_banner.dart';
 import 'widgets/subgroup_rotation_card.dart';
 
+/// Pure deterministic GPS arrival helper that auto-advances maneuvers/stops
+/// and automatically completes the route when the traveler arrives at the final stop.
+class LiveRouteProgressSnapshot {
+  const LiveRouteProgressSnapshot({
+    required this.activeStopIndex,
+    required this.activeStepIndex,
+    required this.routeCompleted,
+  });
+
+  final int activeStopIndex;
+  final int activeStepIndex;
+  final bool routeCompleted;
+}
+
+abstract final class LiveRouteProgressHelper {
+  static LiveRouteProgressSnapshot evaluatePosition({
+    required LatLng userLocation,
+    required List<ItineraryStopDto> stops,
+    required List<RouteNavStep> steps,
+    required int currentStopIndex,
+    required int currentStepIndex,
+    required bool currentlyCompleted,
+  }) {
+    if (stops.isEmpty) {
+      return const LiveRouteProgressSnapshot(
+        activeStopIndex: 0,
+        activeStepIndex: 0,
+        routeCompleted: false,
+      );
+    }
+
+    var nextStepIndex = currentStepIndex;
+    if (steps.isNotEmpty && nextStepIndex < steps.length - 1) {
+      final distToStep = StreetRoutingService.distanceMeters(
+        userLocation,
+        steps[nextStepIndex].location,
+      );
+      if (distToStep < 35) {
+        nextStepIndex += 1;
+      }
+    }
+
+    var nextStopIndex = currentStopIndex.clamp(0, stops.length - 1);
+    var completed = currentlyCompleted;
+    final distToStop = StreetRoutingService.distanceMeters(
+      userLocation,
+      stops[nextStopIndex].location.toLatLng(),
+    );
+    if (distToStop < 60) {
+      if (nextStopIndex < stops.length - 1) {
+        nextStopIndex += 1;
+      } else {
+        completed = true;
+      }
+    }
+
+    return LiveRouteProgressSnapshot(
+      activeStopIndex: nextStopIndex,
+      activeStepIndex: nextStepIndex,
+      routeCompleted: completed,
+    );
+  }
+}
+
 class ActiveItineraryScreen extends ConsumerStatefulWidget {
   const ActiveItineraryScreen({super.key});
 
@@ -31,14 +97,133 @@ class ActiveItineraryScreen extends ConsumerStatefulWidget {
 }
 
 class _ActiveItineraryScreenState extends ConsumerState<ActiveItineraryScreen> {
+  final MapController _mapController = MapController();
+  StreamSubscription<Position>? _positionSub;
+
   /// 0 = Detalle y Reservas, 1 = Guía en Vivo
   int _subTabIndex = 0;
 
   String? _loadedRouteSignature;
+  String? _trackedItineraryId;
   StreetRouteData? _streetRoute;
   bool _loadingStreetRoute = false;
 
+  LatLng? _userLocation;
+  int _activeStopIndex = 0;
+  int _activeStepIndex = 0;
+  bool _routeCompleted = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _startAlwaysOnGps();
+  }
+
+  @override
+  void dispose() {
+    _positionSub?.cancel();
+    super.dispose();
+  }
+
+  /// Automatically starts live GPS tracking as soon as Mi Recorrido opens so
+  /// the user's current phone location is always shown on the top map without
+  /// needing any manual "enable location" button.
+  Future<void> _startAlwaysOnGps() async {
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) return;
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission != LocationPermission.always &&
+          permission != LocationPermission.whileInUse) {
+        return;
+      }
+
+      // 1. Paint last known location right away for zero-delay visual feedback
+      try {
+        final lastKnown = await Geolocator.getLastKnownPosition();
+        if (lastKnown != null && mounted) {
+          _onNewUserPosition(LatLng(lastKnown.latitude, lastKnown.longitude));
+        }
+      } catch (_) {}
+
+      // 2. Fetch fresh accurate fix
+      try {
+        final current = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            timeLimit: Duration(seconds: 10),
+          ),
+        );
+        if (mounted) {
+          _onNewUserPosition(LatLng(current.latitude, current.longitude));
+        }
+      } catch (_) {}
+
+      // 3. Continuous live tracking stream
+      await _positionSub?.cancel();
+      _positionSub = Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          distanceFilter: 5,
+        ),
+      ).listen(
+        (pos) => _onNewUserPosition(LatLng(pos.latitude, pos.longitude)),
+        onError: (_) {},
+      );
+    } catch (_) {
+      // Safe fallback in test or desktop environments without GPS hardware.
+    }
+  }
+
+  void _onNewUserPosition(LatLng loc) {
+    if (!mounted) return;
+    final itinerary = ref.read(itineraryProvider).itinerary;
+    final stops = itinerary?.stops ?? const <ItineraryStopDto>[];
+    final steps = _streetRoute?.steps ?? const <RouteNavStep>[];
+
+    final next = LiveRouteProgressHelper.evaluatePosition(
+      userLocation: loc,
+      stops: stops,
+      steps: steps,
+      currentStopIndex: _activeStopIndex,
+      currentStepIndex: _activeStepIndex,
+      currentlyCompleted: _routeCompleted,
+    );
+
+    final justAutoCompleted = !_routeCompleted && next.routeCompleted;
+    setState(() {
+      _userLocation = loc;
+      _activeStopIndex = next.activeStopIndex;
+      _activeStepIndex = next.activeStepIndex;
+      _routeCompleted = next.routeCompleted;
+    });
+
+    if (justAutoCompleted && mounted) {
+      final strings = ref.read(appSettingsProvider).strings;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(strings.navRouteCompleted)),
+      );
+    }
+  }
+
+  void _centerMapOn(LatLng target, {double zoom = 15.0}) {
+    try {
+      _mapController.move(target, zoom);
+    } catch (_) {}
+  }
+
   void _ensureStreetRouteLoaded(ItineraryResponse itinerary, AppStrings strings) {
+    if (_trackedItineraryId != itinerary.itineraryId) {
+      _trackedItineraryId = itinerary.itineraryId;
+      _activeStopIndex = 0;
+      _activeStepIndex = 0;
+      _routeCompleted = false;
+    }
+
     final sig =
         '${itinerary.itineraryId}:${itinerary.replanCount}:${itinerary.stops.map((s) => s.placeId).join(',')}';
     if (_loadedRouteSignature == sig) return;
@@ -144,14 +329,21 @@ class _ActiveItineraryScreenState extends ConsumerState<ActiveItineraryScreen> {
     AppStrings strings,
   ) async {
     final ok = await ref.read(itineraryProvider.notifier).confirmAll();
-    if (!ok && context.mounted) {
-      final err = ref.read(itineraryProvider).lastError;
+    if (ok && context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(strings.errorMessageForCode(err?.code, err?.message)),
-        ),
+        SnackBar(content: Text(strings.confirmSavedBanner)),
       );
     }
+  }
+
+  void _handleFinishRoute(BuildContext context, AppStrings strings) {
+    setState(() {
+      _routeCompleted = true;
+      _subTabIndex = 0;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(strings.navRouteFinishedSnack)),
+    );
   }
 
   @override
@@ -183,80 +375,368 @@ class _ActiveItineraryScreenState extends ConsumerState<ActiveItineraryScreen> {
     final pendingCount = itinerary.stops.length - confirmedCount;
 
     return Scaffold(
-      body: Stack(
+      backgroundColor: TerraViaColors.canvas,
+      body: Column(
         children: [
-          if (_subTabIndex == 1)
-            LiveRouteNavigatorView(
-              itinerary: itinerary,
-              streetRoute: _streetRoute,
-              isLoadingRoute: _loadingStreetRoute,
-              strings: strings,
-              reservationLookup: state.reservationForStop,
-              onSwitchToDetails: () => setState(() => _subTabIndex = 0),
-            )
-          else
-            _buildDetailsAndBookingsBody(
+          // 1. Persistent shared top map (same map across both tabs + always-on user GPS dot)
+          SizedBox(
+            height: 248,
+            child: _buildSharedTopMap(
               context: context,
               itinerary: itinerary,
-              state: state,
-              settings: settings,
               strings: strings,
-              confirmedCount: confirmedCount,
-              pendingCount: pendingCount,
             ),
+          ),
 
-          // Top floating 2-segment switcher: Detalle y Reservas | Guía en Vivo
-          Positioned(
-            top: 0,
-            left: 14,
-            right: 14,
-            child: SafeArea(
-              bottom: false,
-              child: Padding(
-                padding: const EdgeInsets.only(top: 10),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Container(
-                        padding: const EdgeInsets.all(3),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.95),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: TerraViaColors.border),
-                          boxShadow: TerraViaTheme.floatingShadow,
+          // 2. Frosted lower sheet with 50/50 split switcher right below the map
+          Expanded(
+            child: Container(
+              decoration: TerraViaTheme.sheetSurfaceDecoration(),
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                    child: Column(
+                      children: [
+                        Container(
+                          width: 42,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: TerraViaColors.border,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
                         ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: _SubTabPill(
-                                label: strings.itineraryTabDetails,
-                                icon: Icons.receipt_long_rounded,
-                                selected: _subTabIndex == 0,
-                                onTap: () => setState(() => _subTabIndex = 0),
+                        const SizedBox(height: 10),
+                        // Full-width 50% / 50% split switcher (Detalle y Reservas | Guía en Vivo)
+                        Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: BoxDecoration(
+                            color: TerraViaColors.surfaceSubtle,
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(color: TerraViaColors.border),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: _SubTabPill(
+                                  label: strings.itineraryTabDetails,
+                                  icon: Icons.receipt_long_rounded,
+                                  selected: _subTabIndex == 0,
+                                  onTap: () => setState(() => _subTabIndex = 0),
+                                ),
                               ),
-                            ),
-                            Expanded(
-                              child: _SubTabPill(
-                                label: strings.itineraryTabLiveNav,
-                                icon: Icons.navigation_rounded,
-                                selected: _subTabIndex == 1,
-                                accentRed: true,
-                                onTap: () => setState(() => _subTabIndex = 1),
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: _SubTabPill(
+                                  label: strings.itineraryTabLiveNav,
+                                  icon: Icons.navigation_rounded,
+                                  selected: _subTabIndex == 1,
+                                  accentRed: true,
+                                  onTap: () => setState(() => _subTabIndex = 1),
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
+                      ],
                     ),
-                    const SizedBox(width: 8),
-                    const LanguageTogglePill(),
-                  ],
-                ),
+                  ),
+
+                  Expanded(
+                    child: _subTabIndex == 1
+                        ? LiveRouteNavigatorView(
+                            itinerary: itinerary,
+                            streetRoute: _streetRoute,
+                            isLoadingRoute: _loadingStreetRoute,
+                            strings: strings,
+                            userLocation: _userLocation,
+                            activeStopIndex: _activeStopIndex,
+                            activeStepIndex: _activeStepIndex,
+                            routeCompleted: _routeCompleted,
+                            reservationLookup: state.reservationForStop,
+                            onSelectStop: (idx) {
+                              setState(() => _activeStopIndex = idx);
+                              if (idx >= 0 && idx < itinerary.stops.length) {
+                                _centerMapOn(
+                                  itinerary.stops[idx].location.toLatLng(),
+                                  zoom: 15.0,
+                                );
+                              }
+                            },
+                            onSelectStep: (stepIdx) {
+                              final steps =
+                                  _streetRoute?.steps ?? const <RouteNavStep>[];
+                              setState(() => _activeStepIndex = stepIdx);
+                              if (stepIdx >= 0 && stepIdx < steps.length) {
+                                _centerMapOn(
+                                  steps[stepIdx].location,
+                                  zoom: 15.5,
+                                );
+                              }
+                            },
+                            onFinishRoute: () =>
+                                _handleFinishRoute(context, strings),
+                          )
+                        : _buildDetailsAndBookingsBody(
+                            context: context,
+                            itinerary: itinerary,
+                            state: state,
+                            settings: settings,
+                            strings: strings,
+                            confirmedCount: confirmedCount,
+                            pendingCount: pendingCount,
+                          ),
+                  ),
+                ],
               ),
             ),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildSharedTopMap({
+    required BuildContext context,
+    required ItineraryResponse itinerary,
+    required AppStrings strings,
+  }) {
+    final streetPoints = (_streetRoute != null && _streetRoute!.points.length >= 2)
+        ? _streetRoute!.points
+        : (itinerary.polyline.isNotEmpty
+            ? itinerary.polyline.map((p) => p.toLatLng()).toList()
+            : itinerary.stops.map((s) => s.location.toLatLng()).toList());
+
+    final mapCenter = _userLocation ??
+        (streetPoints.isNotEmpty
+            ? streetPoints[streetPoints.length ~/ 2]
+            : const LatLng(-21.695, -64.645));
+
+    final stops = itinerary.stops;
+    final clampedStopIdx =
+        stops.isEmpty ? 0 : _activeStopIndex.clamp(0, stops.length - 1);
+    final steps = _streetRoute?.steps ?? const <RouteNavStep>[];
+    final currentStep = steps.isNotEmpty
+        ? steps[_activeStepIndex.clamp(0, steps.length - 1)]
+        : null;
+
+    return Stack(
+      children: [
+        FlutterMap(
+          mapController: _mapController,
+          options: MapOptions(
+            initialCenter: mapCenter,
+            initialZoom: 12.6,
+            minZoom: 6,
+            maxZoom: 18,
+            interactionOptions: const InteractionOptions(
+              flags: InteractiveFlag.pinchZoom | InteractiveFlag.drag,
+            ),
+          ),
+          children: [
+            TileLayer(
+              urlTemplate: AppConfig.mapTileUrlPrimary,
+              fallbackUrl: AppConfig.mapTileUrlFallback,
+              subdomains: AppConfig.mapTileSubdomains,
+              userAgentPackageName: AppConfig.mapUserAgentPackageName,
+            ),
+            if (streetPoints.length >= 2)
+              PolylineLayer(
+                polylines: [
+                  Polyline(
+                    points: streetPoints,
+                    strokeWidth: 7.0,
+                    color: Colors.white.withValues(alpha: 0.90),
+                  ),
+                  Polyline(
+                    points: streetPoints,
+                    strokeWidth: 4.5,
+                    color: TerraViaColors.routeRed,
+                  ),
+                ],
+              ),
+            if (_userLocation != null && stops.isNotEmpty)
+              PolylineLayer(
+                polylines: [
+                  Polyline(
+                    points: [
+                      _userLocation!,
+                      currentStep?.location ??
+                          stops[clampedStopIdx].location.toLatLng(),
+                    ],
+                    strokeWidth: 3.0,
+                    color: const Color(0xFF2563EB).withValues(alpha: 0.72),
+                    pattern: const StrokePattern.dotted(spacingFactor: 1.8),
+                  ),
+                ],
+              ),
+            MarkerLayer(
+              markers: [
+                for (var i = 0; i < stops.length; i++)
+                  Marker(
+                    point: stops[i].location.toLatLng(),
+                    width: _subTabIndex == 1 && i == clampedStopIdx ? 42 : 36,
+                    height: _subTabIndex == 1 && i == clampedStopIdx ? 42 : 36,
+                    child: GestureDetector(
+                      onTap: () {
+                        setState(() => _activeStopIndex = i);
+                        _centerMapOn(stops[i].location.toLatLng(), zoom: 14.8);
+                      },
+                      child: Container(
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: _routeCompleted ||
+                                  (_subTabIndex == 1 && i < clampedStopIdx)
+                              ? TerraViaColors.ecoText
+                              : ((_subTabIndex == 1 && i == clampedStopIdx) ||
+                                      stops[i].subgroupLabel == 'B'
+                                  ? TerraViaColors.routeRed
+                                  : TerraViaColors.obsidian),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: Colors.white,
+                            width: 2.5,
+                          ),
+                          boxShadow: TerraViaTheme.floatingShadow,
+                        ),
+                        child: Text(
+                          _routeCompleted ||
+                                  (_subTabIndex == 1 && i < clampedStopIdx)
+                              ? '✓'
+                              : (stops[i].subgroupLabel != null
+                                  ? '${stops[i].order}${stops[i].subgroupLabel}'
+                                  : '${stops[i].order}'),
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                // Always-on real-time User GPS Blue/White Location Puck
+                if (_userLocation != null)
+                  Marker(
+                    point: _userLocation!,
+                    width: 40,
+                    height: 40,
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF2563EB).withValues(alpha: 0.22),
+                        shape: BoxShape.circle,
+                      ),
+                      alignment: Alignment.center,
+                      child: Container(
+                        width: 18,
+                        height: 18,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF2563EB),
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.white, width: 3),
+                          boxShadow: TerraViaTheme.floatingShadow,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+
+        // Top-right language toggle
+        const Positioned(
+          top: 0,
+          right: 14,
+          child: SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: EdgeInsets.only(top: 10),
+              child: LanguageTogglePill(),
+            ),
+          ),
+        ),
+
+        // Compact X-Ray floating button at bottom-left of shared map
+        Positioned(
+          left: 14,
+          bottom: 12,
+          child: GestureDetector(
+            onTap: () => _openXRaySheet(context),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [
+                    TerraViaColors.obsidian,
+                    Color(0xFF312E81),
+                  ],
+                ),
+                borderRadius: BorderRadius.circular(999),
+                boxShadow: TerraViaTheme.floatingShadow,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.bolt_rounded,
+                    size: 15,
+                    color: Color(0xFFFCD34D),
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    strings.xrayButtonLabel,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+
+        if (_loadingStreetRoute || _streetRoute?.isStreetSnapped == true)
+          Positioned(
+            right: 14,
+            bottom: 12,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.94),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: TerraViaColors.border),
+                boxShadow: TerraViaTheme.floatingShadow,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: const BoxDecoration(
+                      color: TerraViaColors.routeRed,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    _loadingStreetRoute
+                        ? strings.navCalculatingStreets
+                        : strings.navFollowingStreets,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: TerraViaColors.inkPrimary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
     );
   }
 
@@ -269,16 +749,6 @@ class _ActiveItineraryScreenState extends ConsumerState<ActiveItineraryScreen> {
     required int confirmedCount,
     required int pendingCount,
   }) {
-    final streetPoints = (_streetRoute != null && _streetRoute!.points.length >= 2)
-        ? _streetRoute!.points
-        : (itinerary.polyline.isNotEmpty
-            ? itinerary.polyline.map((p) => p.toLatLng()).toList()
-            : itinerary.stops.map((s) => s.location.toLatLng()).toList());
-
-    final mapCenter = streetPoints.isNotEmpty
-        ? streetPoints[streetPoints.length ~/ 2]
-        : const LatLng(-21.695, -64.645);
-
     final disruptionWarnings = itinerary.warnings
         .where((w) => w.toUpperCase().contains('TRANSPORT_DISRUPTION'))
         .toList();
@@ -290,206 +760,27 @@ class _ActiveItineraryScreenState extends ConsumerState<ActiveItineraryScreen> {
       children: [
         CustomScrollView(
           slivers: [
-            // Top compact interactive map with real street-following crimson-red route
             SliverToBoxAdapter(
-              child: SizedBox(
-                height: 270,
-                child: Stack(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 4, 18, 160),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    FlutterMap(
-                      options: MapOptions(
-                        initialCenter: mapCenter,
-                        initialZoom: 12.2,
-                        interactionOptions: const InteractionOptions(
-                          flags: InteractiveFlag.pinchZoom | InteractiveFlag.drag,
-                        ),
-                      ),
+                    // Clear Booking Confirmation Progress
+                    _BookingProgressBanner(
+                      confirmedCount: confirmedCount,
+                      totalStops: itinerary.stops.length,
+                      pendingCount: pendingCount,
+                      strings: strings,
+                    ),
+
+                    const SizedBox(height: 12),
+
+                    // Status pills row
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
                       children: [
-                        TileLayer(
-                          urlTemplate: AppConfig.mapTileUrlPrimary,
-                          fallbackUrl: AppConfig.mapTileUrlFallback,
-                          subdomains: AppConfig.mapTileSubdomains,
-                          userAgentPackageName:
-                              AppConfig.mapUserAgentPackageName,
-                        ),
-                        if (streetPoints.length >= 2)
-                          PolylineLayer(
-                            polylines: [
-                              Polyline(
-                                points: streetPoints,
-                                strokeWidth: 7.0,
-                                color: Colors.white.withValues(alpha: 0.90),
-                              ),
-                              Polyline(
-                                points: streetPoints,
-                                strokeWidth: 4.5,
-                                color: TerraViaColors.routeRed,
-                              ),
-                            ],
-                          ),
-                        MarkerLayer(
-                          markers: [
-                            for (final stop in itinerary.stops)
-                              Marker(
-                                point: stop.location.toLatLng(),
-                                width: 38,
-                                height: 38,
-                                child: Container(
-                                  alignment: Alignment.center,
-                                  decoration: BoxDecoration(
-                                    color: stop.subgroupLabel == 'B'
-                                        ? TerraViaColors.routeRed
-                                        : TerraViaColors.obsidian,
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: Colors.white,
-                                      width: 2.5,
-                                    ),
-                                    boxShadow: TerraViaTheme.floatingShadow,
-                                  ),
-                                  child: Text(
-                                    stop.subgroupLabel != null
-                                        ? '${stop.order}${stop.subgroupLabel}'
-                                        : '${stop.order}',
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    // Compact X-Ray floating button at bottom-left of map preview
-                    Positioned(
-                      left: 14,
-                      bottom: 32,
-                      child: GestureDetector(
-                        onTap: () => _openXRaySheet(context),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 7,
-                          ),
-                          decoration: BoxDecoration(
-                            gradient: const LinearGradient(
-                              colors: [
-                                TerraViaColors.obsidian,
-                                Color(0xFF312E81),
-                              ],
-                            ),
-                            borderRadius: BorderRadius.circular(999),
-                            boxShadow: TerraViaTheme.floatingShadow,
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(
-                                Icons.bolt_rounded,
-                                size: 15,
-                                color: Color(0xFFFCD34D),
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                strings.xrayButtonLabel,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (_loadingStreetRoute || _streetRoute?.isStreetSnapped == true)
-                      Positioned(
-                        right: 14,
-                        bottom: 32,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.94),
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(color: TerraViaColors.border),
-                            boxShadow: TerraViaTheme.floatingShadow,
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 8,
-                                height: 8,
-                                decoration: const BoxDecoration(
-                                  color: TerraViaColors.routeRed,
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                _loadingStreetRoute
-                                    ? strings.navCalculatingStreets
-                                    : strings.navFollowingStreets,
-                                style: const TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: TerraViaColors.inkPrimary,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-
-            // Frosted sheet content
-            SliverToBoxAdapter(
-              child: Transform.translate(
-                offset: const Offset(0, -22),
-                child: Container(
-                  decoration: TerraViaTheme.sheetSurfaceDecoration(),
-                  padding: const EdgeInsets.fromLTRB(18, 12, 18, 160),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Center(
-                        child: Container(
-                          width: 42,
-                          height: 4,
-                          decoration: BoxDecoration(
-                            color: TerraViaColors.border,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-
-                      // Clear Booking Confirmation Progress + Quick Switch to Live Guide
-                      _BookingProgressBanner(
-                        confirmedCount: confirmedCount,
-                        totalStops: itinerary.stops.length,
-                        pendingCount: pendingCount,
-                        strings: strings,
-                        onOpenLiveNav: () => setState(() => _subTabIndex = 1),
-                      ),
-
-                      const SizedBox(height: 12),
-
-                      // Status pills row
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
                           SoftPillBadge(
                             label:
                                 '${strings.peopleCountLabel(itinerary.partySize)} · ${strings.originRegionLabel(itinerary.originRegion)}',
@@ -708,7 +999,6 @@ class _ActiveItineraryScreenState extends ConsumerState<ActiveItineraryScreen> {
                   ),
                 ),
               ),
-            ),
           ],
         ),
 
@@ -778,27 +1068,27 @@ class _SubTabPill extends StatelessWidget {
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
         decoration: BoxDecoration(
           color: selected ? activeBg : Colors.transparent,
-          borderRadius: BorderRadius.circular(999),
+          borderRadius: BorderRadius.circular(14),
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(
               icon,
-              size: 14,
+              size: 16,
               color: selected ? Colors.white : TerraViaColors.inkSecondary,
             ),
-            const SizedBox(width: 5),
+            const SizedBox(width: 6),
             Flexible(
               child: Text(
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 13,
                   fontWeight: FontWeight.w700,
                   color: selected ? Colors.white : TerraViaColors.inkSecondary,
                 ),
@@ -817,14 +1107,12 @@ class _BookingProgressBanner extends StatelessWidget {
     required this.totalStops,
     required this.pendingCount,
     required this.strings,
-    required this.onOpenLiveNav,
   });
 
   final int confirmedCount;
   final int totalStops;
   final int pendingCount;
   final AppStrings strings;
-  final VoidCallback onOpenLiveNav;
 
   @override
   Widget build(BuildContext context) {
@@ -875,21 +1163,6 @@ class _BookingProgressBanner extends StatelessWidget {
                   ),
                 ),
               ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          ElevatedButton.icon(
-            onPressed: onOpenLiveNav,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: TerraViaColors.routeRed,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            icon: const Icon(Icons.navigation_rounded, size: 15),
-            label: Text(
-              strings.itineraryTabLiveNav,
-              style: const TextStyle(fontSize: 12),
             ),
           ),
         ],
