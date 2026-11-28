@@ -52,6 +52,7 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
 
   static const List<String> _endTimeOptions = [
     '12:30',
+    '12:45',
     '13:00',
     '14:30',
     '15:30',
@@ -252,6 +253,15 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
               onPressed: () => Navigator.of(ctx).pop(),
               child: Text(strings.pick('Cerrar', 'Close')),
             ),
+            if (_partySize <= 10)
+              OutlinedButton(
+                onPressed: () {
+                  Navigator.of(ctx).pop();
+                  setState(() => _mobility = 'charter');
+                  _submit(overrideMobility: 'charter');
+                },
+                child: Text(strings.mobilityLabel('charter')),
+              ),
             ElevatedButton(
               onPressed: () {
                 Navigator.of(ctx).pop();
@@ -545,6 +555,7 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
                       ),
                       const SizedBox(height: 10),
                       DropdownButtonFormField<String>(
+                        key: ValueKey('origin_$_originRegion'),
                         initialValue: _originRegion,
                         decoration: const InputDecoration(
                           prefixIcon: Icon(Icons.location_on_outlined, size: 20),
@@ -621,6 +632,7 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
                         children: [
                           Expanded(
                             child: DropdownButtonFormField<String>(
+                              key: ValueKey('start_$_startTime'),
                               initialValue: _startTimeOptions.contains(_startTime)
                                   ? _startTime
                                   : _startTimeOptions[3],
@@ -641,9 +653,10 @@ class _RouteBuilderScreenState extends ConsumerState<RouteBuilderScreen> {
                           const SizedBox(width: 12),
                           Expanded(
                             child: DropdownButtonFormField<String>(
+                              key: ValueKey('end_$_endTime'),
                               initialValue: _endTimeOptions.contains(_endTime)
                                   ? _endTime
-                                  : _endTimeOptions[5],
+                                  : _endTimeOptions[6],
                               decoration: InputDecoration(
                                 labelText: strings.endLabel,
                               ),

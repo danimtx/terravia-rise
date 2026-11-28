@@ -494,6 +494,16 @@ class ItineraryController extends Notifier<ItineraryState> {
       );
       return true;
     } on TerraViaApiException catch (e) {
+      if (e.code == 'RESERVATION_ALREADY_RATED') {
+        await ref
+            .read(localCacheStoreProvider)
+            .markReservationRated(reservationId);
+        state = state.copyWith(
+          ratedReservationIds: {...state.ratedReservationIds, reservationId},
+          lastError: e,
+        );
+        return false;
+      }
       state = state.copyWith(lastError: e);
       return false;
     } catch (e) {

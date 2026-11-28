@@ -3,9 +3,12 @@ import 'package:flutter/foundation.dart';
 /// Build-time configuration injected via `--dart-define`.
 /// Never embeds passwords or `SUPABASE_SECRET_KEY`.
 abstract final class AppConfig {
+  /// Optional fallback URL once the backend is deployed (override anytime via `--dart-define=API_BASE_URL=...`).
+  static const String defaultDeployedApiBaseUrl = '';
+
   static const String _rawApiBaseUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: '',
+    defaultValue: defaultDeployedApiBaseUrl,
   );
 
   static String get apiBaseUrl {

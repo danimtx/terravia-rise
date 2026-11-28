@@ -13,7 +13,8 @@ class RatingModalSheet extends StatefulWidget {
 
   final String placeName;
   final AppStrings strings;
-  final Future<bool> Function(int stars, String? comment) onSubmit;
+  /// Returns `null` on success, or a localized error message string on failure.
+  final Future<String?> Function(int stars, String? comment) onSubmit;
 
   @override
   State<RatingModalSheet> createState() => _RatingModalSheetState();
@@ -22,6 +23,7 @@ class RatingModalSheet extends StatefulWidget {
 class _RatingModalSheetState extends State<RatingModalSheet> {
   int _stars = 5;
   bool _submitting = false;
+  String? _errorText;
   final _commentController = TextEditingController();
 
   @override
@@ -31,11 +33,17 @@ class _RatingModalSheetState extends State<RatingModalSheet> {
   }
 
   Future<void> _handleSubmit() async {
-    setState(() => _submitting = true);
-    final ok = await widget.onSubmit(_stars, _commentController.text.trim());
+    setState(() {
+      _submitting = true;
+      _errorText = null;
+    });
+    final error = await widget.onSubmit(_stars, _commentController.text.trim());
     if (!mounted) return;
-    setState(() => _submitting = false);
-    if (ok) {
+    setState(() {
+      _submitting = false;
+      _errorText = error;
+    });
+    if (error == null) {
       Navigator.of(context).pop(true);
     }
   }
@@ -105,6 +113,25 @@ class _RatingModalSheetState extends State<RatingModalSheet> {
                 hintText: strings.rateCommentHint,
               ),
             ),
+            if (_errorText != null) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                decoration: BoxDecoration(
+                  color: TerraViaColors.dangerBg,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Text(
+                  _errorText!,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: TerraViaColors.dangerText,
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 14),
             SizedBox(
               width: double.infinity,

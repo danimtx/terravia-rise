@@ -44,13 +44,18 @@ class ActiveItineraryScreen extends ConsumerWidget {
       builder: (_) => RatingModalSheet(
         placeName: name,
         strings: strings,
-        onSubmit: (stars, comment) => ref
-            .read(itineraryProvider.notifier)
-            .rateConfirmedReservation(
-              reservationId: reservation.reservationId,
-              stars: stars,
-              comment: comment,
-            ),
+        onSubmit: (stars, comment) async {
+          final ok = await ref
+              .read(itineraryProvider.notifier)
+              .rateConfirmedReservation(
+                reservationId: reservation.reservationId,
+                stars: stars,
+                comment: comment,
+              );
+          if (ok) return null;
+          final err = ref.read(itineraryProvider).lastError;
+          return strings.errorMessageForCode(err?.code, err?.message);
+        },
       ),
     );
     if (rated == true && context.mounted) {
@@ -319,10 +324,10 @@ class ActiveItineraryScreen extends ConsumerWidget {
                         if (disruptionWarnings.isNotEmpty) ...[
                           const SizedBox(height: 12),
                           Container(
-                            padding: const EdgeInsets.all(12),
+                            padding: const EdgeInsets.all(13),
                             decoration: BoxDecoration(
                               color: TerraViaColors.warningBg,
-                              borderRadius: BorderRadius.circular(16),
+                              borderRadius: BorderRadius.circular(18),
                               border:
                                   Border.all(color: const Color(0xFFF5D08A)),
                             ),
@@ -331,18 +336,45 @@ class ActiveItineraryScreen extends ConsumerWidget {
                               children: [
                                 const Icon(
                                   Icons.warning_amber_rounded,
-                                  size: 18,
+                                  size: 19,
                                   color: TerraViaColors.warningText,
                                 ),
-                                const SizedBox(width: 8),
+                                const SizedBox(width: 9),
                                 Expanded(
-                                  child: Text(
-                                    disruptionWarnings.join('\n'),
-                                    style: const TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: TerraViaColors.warningText,
-                                    ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        strings.transportDisruptionTitle,
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                          color: TerraViaColors.warningText,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        disruptionWarnings
+                                            .map(
+                                              (w) => w.replaceFirst(
+                                                RegExp(
+                                                  r'^TRANSPORT_DISRUPTION\s*:?\s*',
+                                                  caseSensitive: false,
+                                                ),
+                                                '',
+                                              ),
+                                            )
+                                            .where((w) => w.isNotEmpty)
+                                            .join('\n'),
+                                        style: const TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w500,
+                                          color: TerraViaColors.inkPrimary,
+                                          height: 1.32,
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ],
