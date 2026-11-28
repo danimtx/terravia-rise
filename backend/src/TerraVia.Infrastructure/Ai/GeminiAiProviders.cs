@@ -124,7 +124,12 @@ public sealed class GeminiItineraryPlanner : IItineraryPlannerAi
                     {
                         Text = "You are TerraVia's rural tourism itinerary planner in Bolivia. " +
                                "Select ONLY from the provided placeIds. Never invent places. " +
-                               "When partySize >= 8 and small wineries/farms have capacity < partySize, pair two nearby wineries/farms of the same zone/category as subgroup 'A' and 'B', followed by a restaurant with subgroup null that fits the full partySize."
+                               "Check BudgetCentavos carefully: sum(pricePpCentavos * partySize) plus transport must stay within BudgetCentavos. " +
+                               "When partySize >= 8 and small wineries/farms have capacity < partySize, pair two nearby wineries/farms of the same zone/category as subgroup 'A' and 'B', followed by a restaurant with subgroup null that fits the full partySize. " +
+                               "STRICT HONESTY RULE for summaryEs/summaryEn and assistantMessageEs/assistantMessageEn (1-2 short sentences, max 240 chars): " +
+                               "Count the EXACT stops you selected. NEVER say you included 2 wineries or a viewpoint unless those exact stops are in your 'stops' array and fit BudgetCentavos. " +
+                               "If the traveler's Intent asked for something (e.g. 2 wineries, a viewpoint/mirador, lodging, etc.) that you could NOT fully satisfy because of BudgetCentavos, schedule, capacity, or missing candidates, apologize politely and state the REAL reason (e.g. 'Por tu presupuesto solo te propongo 1 bodega y 1 mirador...' or 'Lo siento, no hay un mirador al paso disponible, así que te propongo...'). " +
+                               "Only celebrate fulfilling the full request when EVERY requested category and quantity is truly present in your selected stops."
                     }
                 ]
             }
@@ -165,7 +170,9 @@ public sealed class GeminiItineraryPlanner : IItineraryPlannerAi
             outputTokens,
             costMicros,
             (int)sw.ElapsedMilliseconds,
-            opts.Model);
+            opts.Model,
+            string.IsNullOrWhiteSpace(parsed.AssistantMessageEs) ? null : parsed.AssistantMessageEs.Trim(),
+            string.IsNullOrWhiteSpace(parsed.AssistantMessageEn) ? null : parsed.AssistantMessageEn.Trim());
     }
 
     public async Task<(string ReasonEs, string ReasonEn)?> GenerateReplanReasonAsync(
@@ -310,9 +317,11 @@ public sealed class GeminiItineraryPlanner : IItineraryPlannerAi
     private static string BuildSelectionPrompt(ValidatedRouteRequest request, IReadOnlyList<AiPlannerCandidate> candidates)
     {
         var sb = new StringBuilder();
+        var availableCategories = candidates.Select(c => c.Place.Category).Distinct(StringComparer.Ordinal).OrderBy(x => x).ToList();
         sb.AppendLine($"City: {request.CityId} | Date: {request.Date:yyyy-MM-dd} | Window: {request.StartTime:HH\\:mm}-{request.EndTime:HH\\:mm}");
         sb.AppendLine($"PartySize: {request.PartySize} | Mobility: {request.Mobility} | BudgetCentavos: {request.BudgetCentavos} | Language: {request.Language}");
         sb.AppendLine($"Intent: {request.Intent ?? "authentic local experience"}");
+        sb.AppendLine($"Available categories in verified candidates: [{string.Join(", ", availableCategories)}]");
         sb.AppendLine("Verified Candidates:");
 
         foreach (var c in candidates)
@@ -331,6 +340,8 @@ public sealed class GeminiItineraryPlanner : IItineraryPlannerAi
         {
             summaryEs = new { type = "string", maxLength = 240 },
             summaryEn = new { type = "string", maxLength = 240 },
+            assistantMessageEs = new { type = "string", maxLength = 260 },
+            assistantMessageEn = new { type = "string", maxLength = 260 },
             stops = new
             {
                 type = "array",
@@ -351,7 +362,7 @@ public sealed class GeminiItineraryPlanner : IItineraryPlannerAi
                 }
             }
         },
-        required = new[] { "summaryEs", "summaryEn", "stops" }
+        required = new[] { "summaryEs", "summaryEn", "assistantMessageEs", "assistantMessageEn", "stops" }
     };
 
     internal static ThinkingConfig? BuildThinkingConfig(string model)
@@ -377,6 +388,8 @@ public sealed class GeminiItineraryPlanner : IItineraryPlannerAi
     {
         public string SummaryEs { get; set; } = string.Empty;
         public string SummaryEn { get; set; } = string.Empty;
+        public string? AssistantMessageEs { get; set; }
+        public string? AssistantMessageEn { get; set; }
         public List<AiSelectionStopJson> Stops { get; set; } = new();
     }
 

@@ -54,7 +54,9 @@ public sealed record AiSelectionResult(
     int OutputTokens,
     int EstimatedCostUsdMicros,
     int LlmLatencyMs,
-    string Model);
+    string Model,
+    string? AssistantMessageEs = null,
+    string? AssistantMessageEn = null);
 
 public interface IItineraryPlannerAi
 {

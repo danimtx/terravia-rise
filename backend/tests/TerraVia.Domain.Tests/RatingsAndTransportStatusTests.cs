@@ -502,6 +502,157 @@ public class RatingsAndTransportStatusTests
         Assert.Contains("EXPIRADA", decision.UpdatedMessageText);
     }
 
+    [Fact]
+    public void AssistantMessage_ExplainsMissingRequestedCategoryHonestly_AndPreservesValidAiMessage()
+    {
+        var winery = new Place(
+            Guid.NewGuid(), "tarija", "don-benigno", "valle_concepcion",
+            "Viñedo Don Benigno", "Don Benigno Vineyard", "winery", "family", 14, "", "",
+            ["vino"], new LatLng(-21.6932, -64.6551), 3000, 60, AlwaysOpen, true, null, null, Array.Empty<Guid>());
+
+        var restaurant = new Place(
+            Guid.NewGuid(), "tarija", "quinta-martha", "valle_concepcion",
+            "Quinta Doña Martha", "Quinta Dona Martha", "restaurant", "family", 40, "", "",
+            ["almuerzo"], new LatLng(-21.6950, -64.6570), 4000, 75, AlwaysOpen, true, null, null, Array.Empty<Guid>());
+
+        // Case 1: User asks for wineries + a viewpoint ("mirador al paso"), but there is no viewpoint in catalog
+        var baseline = ItineraryScheduler.BuildBaselineItinerary(
+            Tarija,
+            new DateOnly(2026, 11, 28),
+            new TimeOnly(9, 30),
+            new TimeOnly(16, 0),
+            budgetCentavos: 40000,
+            partySize: 2,
+            groupType: "independent",
+            originRegion: "tarija",
+            mobility: "car",
+            intent: "quiero ir a dos bodegas y un mirador que esté al paso",
+            allPlaces: [winery, restaurant],
+            transportLines: new Dictionary<string, TransportLine>(),
+            dailyUpdates: new Dictionary<Guid, DailySpecial>(),
+            activeReservations: Array.Empty<ExistingSlotReservation>(),
+            excludedPlaceIds: new HashSet<Guid>(),
+            config: new RoutingConfig());
+
+        Assert.False(string.IsNullOrWhiteSpace(baseline.AssistantMessageEs));
+        Assert.Contains("mirador", baseline.AssistantMessageEs!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Lo siento", baseline.AssistantMessageEs!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Viñedo Don Benigno", baseline.AssistantMessageEs!);
+        Assert.Contains("viewpoint", baseline.AssistantMessageEn!, StringComparison.OrdinalIgnoreCase);
+
+        // Case 2: AI already gave a polite honest message explaining the missing viewpoint -> preserved as-is
+        var aiHonest = ItineraryScheduler.ScheduleAndValidateAiSelection(
+            Tarija,
+            new DateOnly(2026, 11, 28),
+            new TimeOnly(9, 30),
+            new TimeOnly(16, 0),
+            budgetCentavos: 40000,
+            partySize: 2,
+            groupType: "independent",
+            originRegion: "tarija",
+            mobility: "car",
+            intent: "quiero dos bodegas y un mirador al paso",
+            aiChoices: [new AiStopChoice(winery.Id, null, "Bodega familiar.", "Family winery.", ["vino"])],
+            summaryEs: "Ruta vitivinícola.",
+            summaryEn: "Wine route.",
+            allPlaces: [winery, restaurant],
+            transportLines: new Dictionary<string, TransportLine>(),
+            dailyUpdates: new Dictionary<Guid, DailySpecial>(),
+            activeReservations: Array.Empty<ExistingSlotReservation>(),
+            excludedPlaceIds: new HashSet<Guid>(),
+            config: new RoutingConfig(),
+            candidatesConsidered: 2,
+            assistantMessageEs: "Lo siento, no hay un mirador al paso disponible en este horario, pero te armé esta parada en Viñedo Don Benigno.",
+            assistantMessageEn: "Sorry, there is no viewpoint along the way in this window, so I planned Viñedo Don Benigno.");
+
+        Assert.Equal(
+            "Lo siento, no hay un mirador al paso disponible en este horario, pero te armé esta parada en Viñedo Don Benigno.",
+            aiHonest.AssistantMessageEs);
+
+        // Case 3: User asks for "dos bodegas y un mirador", AI celebrates "feliz recorrido de tus dos bodegas y 1 mirador",
+        // but budget only fits 1 winery + 1 viewpoint -> C# overrides BOTH summaryEs and assistantMessageEs with budget reason!
+        var winery2 = new Place(
+            Guid.NewGuid(), "tarija", "la-pampa", "valle_concepcion",
+            "Bodega La Pampa", "La Pampa Winery", "winery", "family", 14, "", "",
+            ["vino"], new LatLng(-21.6960, -64.6580), 4000, 60, AlwaysOpen, true, null, null, Array.Empty<Guid>());
+        var viewpoint = new Place(
+            Guid.NewGuid(), "tarija", "mirador-loma", "valle_concepcion",
+            "Mirador La Loma", "La Loma Viewpoint", "viewpoint", "community", 50, "", "",
+            ["mirador"], new LatLng(-21.6940, -64.6555), 0, 30, AlwaysOpen, false, null, null, Array.Empty<Guid>());
+
+        // Budget = Bs 80 (8000 centavos) for 2 people: winery1 (6000) + viewpoint (0) fits, winery2 (8000) gets trimmed for budget!
+        var budgetTrimmed = ItineraryScheduler.ScheduleAndValidateAiSelection(
+            Tarija,
+            new DateOnly(2026, 11, 28),
+            new TimeOnly(9, 30),
+            new TimeOnly(16, 0),
+            budgetCentavos: 8000,
+            partySize: 2,
+            groupType: "independent",
+            originRegion: "tarija",
+            mobility: "car",
+            intent: "quiero dos bodegas y un mirador",
+            aiChoices:
+            [
+                new AiStopChoice(winery.Id, null, "Bodega 1", "Winery 1", ["vino"]),
+                new AiStopChoice(viewpoint.Id, null, "Mirador", "Viewpoint", ["mirador"]),
+                new AiStopChoice(winery2.Id, null, "Bodega 2", "Winery 2", ["vino"])
+            ],
+            summaryEs: "¡Feliz recorrido de tus dos bodegas y 1 mirador!",
+            summaryEn: "Happy tour of your two wineries and 1 viewpoint!",
+            allPlaces: [winery, viewpoint, winery2],
+            transportLines: new Dictionary<string, TransportLine>(),
+            dailyUpdates: new Dictionary<Guid, DailySpecial>(),
+            activeReservations: Array.Empty<ExistingSlotReservation>(),
+            excludedPlaceIds: new HashSet<Guid>(),
+            config: new RoutingConfig(),
+            candidatesConsidered: 3,
+            assistantMessageEs: "¡Feliz recorrido de tus dos bodegas y 1 mirador!",
+            assistantMessageEn: "Happy tour of your two wineries and 1 viewpoint!");
+
+        Assert.Equal(2, budgetTrimmed.Stops.Count);
+        Assert.DoesNotContain("dos bodegas", budgetTrimmed.SummaryEs, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("1 bodega y 1 mirador", budgetTrimmed.SummaryEs);
+        Assert.Contains("presupuesto de Bs 80", budgetTrimmed.AssistantMessageEs!);
+        Assert.Contains("2 bodegas", budgetTrimmed.AssistantMessageEs!);
+        Assert.Contains("1 bodega y 1 mirador", budgetTrimmed.AssistantMessageEs!);
+        Assert.DoesNotContain("Feliz recorrido", budgetTrimmed.AssistantMessageEs!);
+
+        // Case 4: User asks for "dos bodegas y un mirador" and ALL 3 fit budget -> celebratory message preserved!
+        var fullMatch = ItineraryScheduler.ScheduleAndValidateAiSelection(
+            Tarija,
+            new DateOnly(2026, 11, 28),
+            new TimeOnly(9, 30),
+            new TimeOnly(16, 0),
+            budgetCentavos: 30000,
+            partySize: 2,
+            groupType: "independent",
+            originRegion: "tarija",
+            mobility: "car",
+            intent: "quiero dos bodegas y un mirador",
+            aiChoices:
+            [
+                new AiStopChoice(winery.Id, null, "Bodega 1", "Winery 1", ["vino"]),
+                new AiStopChoice(viewpoint.Id, null, "Mirador", "Viewpoint", ["mirador"]),
+                new AiStopChoice(winery2.Id, null, "Bodega 2", "Winery 2", ["vino"])
+            ],
+            summaryEs: "Ruta de 2 bodegas y 1 mirador.",
+            summaryEn: "Route with 2 wineries and 1 viewpoint.",
+            allPlaces: [winery, viewpoint, winery2],
+            transportLines: new Dictionary<string, TransportLine>(),
+            dailyUpdates: new Dictionary<Guid, DailySpecial>(),
+            activeReservations: Array.Empty<ExistingSlotReservation>(),
+            excludedPlaceIds: new HashSet<Guid>(),
+            config: new RoutingConfig(),
+            candidatesConsidered: 3,
+            assistantMessageEs: "¡Listo! Incluimos tus 2 bodegas y el mirador dentro de tu presupuesto.",
+            assistantMessageEn: "All set! We included your 2 wineries and viewpoint within budget.");
+
+        Assert.Equal(3, fullMatch.Stops.Count);
+        Assert.Equal("¡Listo! Incluimos tus 2 bodegas y el mirador dentro de tu presupuesto.", fullMatch.AssistantMessageEs);
+        Assert.Equal("Ruta de 2 bodegas y 1 mirador.", fullMatch.SummaryEs);
+    }
+
     private sealed class RecordingNotificationProvider : INotificationProvider
     {
         public List<ExpiredOrCancelledReservationInfo> CancelledNotifications { get; } = new();

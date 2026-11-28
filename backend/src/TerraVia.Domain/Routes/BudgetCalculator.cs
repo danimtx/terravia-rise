@@ -83,7 +83,9 @@ public sealed record ScheduledItinerary(
     string SummaryEn,
     int CandidatesConsidered,
     int ValidationRepairs,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    string? AssistantMessageEs = null,
+    string? AssistantMessageEn = null);
 
 public static class ImpactCalculator
 {

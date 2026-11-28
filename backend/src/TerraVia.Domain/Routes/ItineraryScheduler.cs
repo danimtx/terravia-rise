@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using TerraVia.Domain.Catalog;
 using TerraVia.Domain.Common;
 
@@ -281,7 +282,12 @@ public static class ItineraryScheduler
             customSummaryEn,
             ranked.Count,
             validationRepairs,
-            warnings);
+            warnings,
+            intent: intent,
+            allPlaces: allPlaces,
+            dailyUpdates: dailyUpdates,
+            sawBudgetExceeded: sawBudgetExceeded,
+            sawCapacityFull: sawOpenInWindowButFull);
 
         return finalResult;
     }
@@ -306,7 +312,9 @@ public static class ItineraryScheduler
         IReadOnlyList<ExistingSlotReservation> activeReservations,
         IReadOnlySet<Guid> excludedPlaceIds,
         RoutingConfig config,
-        int candidatesConsidered)
+        int candidatesConsidered,
+        string? assistantMessageEs = null,
+        string? assistantMessageEn = null)
     {
         TravelTimeModel.ValidateMobilityForPartySize(mobility, partySize);
 
@@ -322,6 +330,8 @@ public static class ItineraryScheduler
         string? currentLineId = null;
         var hasSubgroupRotation = false;
         var repairs = 0;
+        var sawCapacityFull = false;
+        var sawScheduleConflict = false;
 
         for (var i = 0; i < aiChoices.Count; i++)
         {
@@ -365,6 +375,7 @@ public static class ItineraryScheduler
                         continue;
                     }
                 }
+                sawScheduleConflict = true;
                 repairs++;
                 continue;
             }
@@ -378,7 +389,7 @@ public static class ItineraryScheduler
                 place, choice.ReasonEs, choice.ReasonEn, choice.MatchedIntentTags,
                 transportLines, dailyUpdates, activeReservations, config,
                 currentTime, currentLocation, currentLineId, stops.Count + 1,
-                out var singleStop, out var nextTime, out var nextLine, out _, out _))
+                out var singleStop, out var nextTime, out var nextLine, out var openButFull, out var failedReturn))
             {
                 stops.Add(singleStop);
                 usedIds.Add(place.Id);
@@ -388,12 +399,26 @@ public static class ItineraryScheduler
             }
             else
             {
+                if (openButFull)
+                    sawCapacityFull = true;
+                else
+                    sawScheduleConflict = true;
+                _ = failedReturn;
                 repairs++;
             }
         }
 
         if (stops.Count == 0)
             throw new DomainException(422, ErrorCodes.NoCandidates, "AI selection yielded no valid stops", "AI selected stops failed capacity or schedule checks.");
+
+        var aiSelectedCategoryCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var c in aiChoices)
+        {
+            if (placeMap.TryGetValue(c.PlaceId, out var p))
+            {
+                aiSelectedCategoryCounts[p.Category] = aiSelectedCategoryCounts.GetValueOrDefault(p.Category) + 1;
+            }
+        }
 
         return FinalizeAndTrimBudget(
             city,
@@ -412,7 +437,15 @@ public static class ItineraryScheduler
             summaryEn,
             candidatesConsidered,
             repairs,
-            warnings);
+            warnings,
+            intent: intent,
+            aiAssistantMessageEs: assistantMessageEs,
+            aiAssistantMessageEn: assistantMessageEn,
+            aiSelectedCategoryCounts: aiSelectedCategoryCounts,
+            allPlaces: allPlaces,
+            dailyUpdates: dailyUpdates,
+            sawCapacityFull: sawCapacityFull,
+            sawScheduleConflict: sawScheduleConflict);
     }
 
     private static void CollectTransitDisruptionWarningsOrThrow(
@@ -860,8 +893,19 @@ public static class ItineraryScheduler
         string? customSummaryEn,
         int candidatesConsidered,
         int validationRepairs,
-        List<string> warnings)
+        List<string> warnings,
+        string? intent = null,
+        string? aiAssistantMessageEs = null,
+        string? aiAssistantMessageEn = null,
+        IReadOnlyDictionary<string, int>? aiSelectedCategoryCounts = null,
+        IReadOnlyList<Place>? allPlaces = null,
+        IReadOnlyDictionary<Guid, DailySpecial>? dailyUpdates = null,
+        bool sawBudgetExceeded = false,
+        bool sawCapacityFull = false,
+        bool sawScheduleConflict = false)
     {
+        var trimmedForBudget = false;
+
         // Trim last stop(s) if total with return trip exceeds budget (keeping at least 1 stop or 1 A/B pair)
         while (stops.Count > 1)
         {
@@ -889,6 +933,7 @@ public static class ItineraryScheduler
                 stops.RemoveAt(stops.Count - 1);
                 hasSubgroupRotation = false;
             }
+            trimmedForBudget = true;
             validationRepairs++;
         }
 
@@ -928,6 +973,22 @@ public static class ItineraryScheduler
             ? $"Itinerary for {partySize} guests with Subgroup A/B rotation and {reordered.Count} verified stops."
             : $"Itinerary for {partySize} guests with {reordered.Count} verified stops within budget.";
 
+        var (finalSummaryEs, finalSummaryEn, finalAssistantEs, finalAssistantEn) = ReconcileAssistantMessages(
+            intent,
+            partySize,
+            budget,
+            reordered,
+            string.IsNullOrWhiteSpace(customSummaryEs) ? defaultSummaryEs : customSummaryEs,
+            string.IsNullOrWhiteSpace(customSummaryEn) ? defaultSummaryEn : customSummaryEn,
+            aiAssistantMessageEs,
+            aiAssistantMessageEn,
+            aiSelectedCategoryCounts,
+            allPlaces,
+            dailyUpdates,
+            trimmedForBudget || sawBudgetExceeded,
+            sawCapacityFull,
+            sawScheduleConflict);
+
         return new ScheduledItinerary(
             Guid.NewGuid(),
             engine,
@@ -945,12 +1006,279 @@ public static class ItineraryScheduler
             budget,
             new PlannedGuarantees(true, true, true, true),
             polyline,
-            string.IsNullOrWhiteSpace(customSummaryEs) ? defaultSummaryEs : customSummaryEs,
-            string.IsNullOrWhiteSpace(customSummaryEn) ? defaultSummaryEn : customSummaryEn,
+            finalSummaryEs,
+            finalSummaryEn,
             candidatesConsidered,
             validationRepairs,
-            warnings);
+            warnings,
+            finalAssistantEs,
+            finalAssistantEn);
     }
+
+    private sealed record CategoryShortfall(string Category, int RequestedCount, int ActualCount);
+
+    private static (string SummaryEs, string SummaryEn, string? AssistantEs, string? AssistantEn) ReconcileAssistantMessages(
+        string? intent,
+        int partySize,
+        PlannedBudget budget,
+        IReadOnlyList<PlannedStop> finalStops,
+        string summaryEs,
+        string summaryEn,
+        string? aiAssistantMessageEs,
+        string? aiAssistantMessageEn,
+        IReadOnlyDictionary<string, int>? aiSelectedCategoryCounts,
+        IReadOnlyList<Place>? allPlaces,
+        IReadOnlyDictionary<Guid, DailySpecial>? dailyUpdates,
+        bool sawBudgetExceeded,
+        bool sawCapacityFull,
+        bool sawScheduleConflict)
+    {
+        var finalCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var stop in finalStops)
+            finalCounts[stop.Category] = finalCounts.GetValueOrDefault(stop.Category) + 1;
+
+        var requestedCounts = ParseRequestedCategoryCounts(intent);
+        var droppedByValidation = aiSelectedCategoryCounts is not null &&
+                                  aiSelectedCategoryCounts.Any(kvp => finalCounts.GetValueOrDefault(kvp.Key) < kvp.Value);
+
+        var shortfalls = new List<CategoryShortfall>();
+        foreach (var kvp in requestedCounts)
+        {
+            var actual = finalCounts.GetValueOrDefault(kvp.Key);
+            if (actual < kvp.Value)
+                shortfalls.Add(new CategoryShortfall(kvp.Key, kvp.Value, actual));
+        }
+
+        if (aiSelectedCategoryCounts is not null)
+        {
+            foreach (var kvp in aiSelectedCategoryCounts)
+            {
+                var actual = finalCounts.GetValueOrDefault(kvp.Key);
+                if (actual < kvp.Value && shortfalls.All(s => s.Category != kvp.Key))
+                    shortfalls.Add(new CategoryShortfall(kvp.Key, kvp.Value, actual));
+            }
+        }
+
+        if (shortfalls.Count == 0 && !droppedByValidation)
+        {
+            var cleanEs = string.IsNullOrWhiteSpace(aiAssistantMessageEs) ? null : aiAssistantMessageEs.Trim();
+            var cleanEn = string.IsNullOrWhiteSpace(aiAssistantMessageEn) ? null : aiAssistantMessageEn.Trim();
+            return (summaryEs, summaryEn, cleanEs, cleanEn);
+        }
+
+        // Determine the true limiting cause
+        var budgetLimitBs = budget.LimitCentavos / 100m;
+        var isBudgetCause = sawBudgetExceeded;
+        if (!isBudgetCause && allPlaces is not null)
+        {
+            var usedIds = finalStops.Select(s => s.PlaceId).ToHashSet();
+            foreach (var sf in shortfalls)
+            {
+                var remainingOfCat = allPlaces
+                    .Where(p => p.Category == sf.Category && !usedIds.Contains(p.Id))
+                    .Where(p => dailyUpdates is null || !dailyUpdates.TryGetValue(p.Id, out var du) || du.IsOpenToday)
+                    .ToList();
+
+                if (remainingOfCat.Count > 0)
+                {
+                    var minExtraCost = remainingOfCat.Min(p =>
+                    {
+                        DailySpecial? du = null;
+                        dailyUpdates?.TryGetValue(p.Id, out du);
+                        return p.EffectivePricePerPersonCentavos(du) * partySize;
+                    });
+                    if (minExtraCost > budget.RemainingCentavos)
+                    {
+                        isBudgetCause = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        var actualCompositionEs = FormatStopCompositionEs(finalStops);
+        var actualCompositionEn = FormatStopCompositionEn(finalStops);
+        var adjustedSummaryEs = $"Recorrido ajustado para {partySize} personas: {actualCompositionEs} ({finalStops.Count} parada{(finalStops.Count == 1 ? "" : "s")} verificada{(finalStops.Count == 1 ? "" : "s")} dentro de Bs {budgetLimitBs:0.##}).";
+        var adjustedSummaryEn = $"Adjusted route for {partySize} guests: {actualCompositionEn} ({finalStops.Count} verified stop{(finalStops.Count == 1 ? "" : "s")} within Bs {budgetLimitBs:0.##}).";
+
+        // Only trust Gemini's assistant message if C# didn't drop anything AND Gemini truly apologized without celebrating the missing items
+        if (!droppedByValidation && !string.IsNullOrWhiteSpace(aiAssistantMessageEs))
+        {
+            var trimmedEs = aiAssistantMessageEs.Trim();
+            var looksHonestApology =
+                (trimmedEs.Contains("siento", StringComparison.OrdinalIgnoreCase) ||
+                 trimmedEs.Contains("disculp", StringComparison.OrdinalIgnoreCase) ||
+                 trimmedEs.Contains("no pudimos", StringComparison.OrdinalIgnoreCase) ||
+                 trimmedEs.Contains("no encontramos", StringComparison.OrdinalIgnoreCase) ||
+                 trimmedEs.Contains("no hay", StringComparison.OrdinalIgnoreCase) ||
+                 trimmedEs.Contains("no alcanz", StringComparison.OrdinalIgnoreCase) ||
+                 trimmedEs.Contains("solo te propongo", StringComparison.OrdinalIgnoreCase) ||
+                 trimmedEs.Contains("sólo te propongo", StringComparison.OrdinalIgnoreCase) ||
+                 trimmedEs.Contains("presupuesto", StringComparison.OrdinalIgnoreCase)) &&
+                !trimmedEs.Contains("feliz recorrido", StringComparison.OrdinalIgnoreCase) &&
+                !trimmedEs.Contains("¡listo", StringComparison.OrdinalIgnoreCase);
+
+            if (looksHonestApology)
+            {
+                return (
+                    adjustedSummaryEs,
+                    adjustedSummaryEn,
+                    trimmedEs,
+                    string.IsNullOrWhiteSpace(aiAssistantMessageEn) ? adjustedSummaryEn : aiAssistantMessageEn.Trim());
+            }
+        }
+
+        var missingEs = string.Join(" ni ", shortfalls.Select(sf => FormatRequestedCategoryEs(sf.Category, sf.RequestedCount)));
+        var missingEn = string.Join(" or ", shortfalls.Select(sf => FormatRequestedCategoryEn(sf.Category, sf.RequestedCount)));
+        var stopNamesEs = string.Join(" y ", finalStops.Select(s => s.NameEs).Distinct().Take(3));
+        var stopNamesEn = string.Join(" and ", finalStops.Select(s => s.NameEn).Distinct().Take(3));
+
+        string honestEs;
+        string honestEn;
+
+        if (isBudgetCause)
+        {
+            honestEs = $"Lo siento, por tu presupuesto de Bs {budgetLimitBs:0.##} no alcanzamos a incluir {missingEs}, así que te proponemos {actualCompositionEs} ({stopNamesEs}).";
+            honestEn = $"Sorry, within your Bs {budgetLimitBs:0.##} budget we couldn't fit {missingEn}, so we propose {actualCompositionEn} ({stopNamesEn}).";
+        }
+        else if (sawCapacityFull)
+        {
+            honestEs = $"Lo siento, no hubo cupo disponible para incluir {missingEs} en este horario, así que te proponemos {actualCompositionEs} ({stopNamesEs}).";
+            honestEn = $"Sorry, there wasn't enough capacity to include {missingEn} in this time window, so we propose {actualCompositionEn} ({stopNamesEn}).";
+        }
+        else if (sawScheduleConflict)
+        {
+            honestEs = $"Lo siento, por los horarios y el tiempo disponible no pudimos incluir {missingEs}, así que te proponemos {actualCompositionEs} ({stopNamesEs}).";
+            honestEn = $"Sorry, due to opening hours and available time we couldn't include {missingEn}, so we propose {actualCompositionEn} ({stopNamesEn}).";
+        }
+        else
+        {
+            honestEs = $"Lo siento, no encontramos {missingEs} disponible al paso en este horario y presupuesto, así que te proponemos {actualCompositionEs} ({stopNamesEs}).";
+            honestEn = $"Sorry, we couldn't find {missingEn} available along the route in this window and budget, so we propose {actualCompositionEn} ({stopNamesEn}).";
+        }
+
+        return (adjustedSummaryEs, adjustedSummaryEn, honestEs, honestEn);
+    }
+
+    internal static Dictionary<string, int> ParseRequestedCategoryCounts(string? intent)
+    {
+        var result = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (string.IsNullOrWhiteSpace(intent))
+            return result;
+
+        var lower = intent.ToLowerInvariant();
+        ExtractCategoryCount(lower, "winery", @"\b(?:(?<n>\d+|un|una|uno|dos|tres|cuatro|par\s+de|one|two|three|four)\s+)?(?:bodegas?|viñedos?|vinedos?|winer(?:y|ies))\b", result);
+        ExtractCategoryCount(lower, "viewpoint", @"\b(?:(?<n>\d+|un|una|uno|dos|tres|cuatro|par\s+de|one|two|three|four)\s+)?(?:mirador(?:es)?|viewpoints?)\b", result);
+        ExtractCategoryCount(lower, "restaurant", @"\b(?:(?<n>\d+|un|una|uno|dos|tres|cuatro|par\s+de|one|two|three|four)\s+)?(?:restaurantes?|comedores?|quintas?|restaurants?)\b", result);
+        ExtractCategoryCount(lower, "farm", @"\b(?:(?<n>\d+|un|una|uno|dos|tres|cuatro|par\s+de|one|two|three|four)\s+)?(?:fincas?|granjas?|queser[ií]as?|farms?)\b", result);
+        ExtractCategoryCount(lower, "lodging", @"\b(?:(?<n>\d+|un|una|uno|dos|tres|cuatro|par\s+de|one|two|three|four)\s+)?(?:hospedajes?|hoteles?|caba[ñn]as?|lodgings?)\b", result);
+
+        // Soft keyword fallback when no explicit noun was matched
+        if (!result.ContainsKey("viewpoint") && (lower.Contains("vista panor") || lower.Contains("paisaje")))
+            result["viewpoint"] = 1;
+        if (!result.ContainsKey("winery") && (lower.Contains("vino") || lower.Contains("singani")))
+            result["winery"] = 1;
+        if (!result.ContainsKey("restaurant") && (lower.Contains("almuerzo") || lower.Contains("almorzar") || lower.Contains("comida") || lower.Contains("chancho") || lower.Contains("lunch")))
+            result["restaurant"] = 1;
+
+        return result;
+    }
+
+    private static void ExtractCategoryCount(string lower, string category, string pattern, Dictionary<string, int> result)
+    {
+        foreach (Match m in Regex.Matches(lower, pattern, RegexOptions.IgnoreCase))
+        {
+            var token = m.Groups["n"].Value.Trim();
+            var count = ParseCountToken(token);
+            if (!result.TryGetValue(category, out var existing) || count > existing)
+                result[category] = count;
+        }
+    }
+
+    private static int ParseCountToken(string token)
+    {
+        if (string.IsNullOrWhiteSpace(token))
+            return 1;
+        if (int.TryParse(token, out var num))
+            return Math.Clamp(num, 1, 5);
+
+        return token switch
+        {
+            "un" or "una" or "uno" or "one" => 1,
+            "dos" or "two" or "par de" => 2,
+            "tres" or "three" => 3,
+            "cuatro" or "four" => 4,
+            _ => 1
+        };
+    }
+
+    private static string FormatStopCompositionEs(IReadOnlyList<PlannedStop> stops)
+    {
+        var groups = stops.GroupBy(s => s.Category).Select(g => FormatCountedNounEs(g.Key, g.Count())).ToList();
+        return groups.Count switch
+        {
+            0 => "esta ruta",
+            1 => groups[0],
+            _ => string.Join(", ", groups.Take(groups.Count - 1)) + " y " + groups[^1]
+        };
+    }
+
+    private static string FormatStopCompositionEn(IReadOnlyList<PlannedStop> stops)
+    {
+        var groups = stops.GroupBy(s => s.Category).Select(g => FormatCountedNounEn(g.Key, g.Count())).ToList();
+        return groups.Count switch
+        {
+            0 => "this route",
+            1 => groups[0],
+            _ => string.Join(", ", groups.Take(groups.Count - 1)) + " and " + groups[^1]
+        };
+    }
+
+    private static string FormatRequestedCategoryEs(string category, int count)
+        => count <= 1 ? SingularWithArticleEs(category) : FormatCountedNounEs(category, count);
+
+    private static string FormatRequestedCategoryEn(string category, int count)
+        => count <= 1 ? SingularWithArticleEn(category) : FormatCountedNounEn(category, count);
+
+    private static string SingularWithArticleEs(string category) => category switch
+    {
+        "viewpoint" => "un mirador",
+        "winery" => "una bodega",
+        "restaurant" => "un comedor",
+        "farm" => "una finca",
+        "lodging" => "un hospedaje",
+        _ => "una experiencia adicional"
+    };
+
+    private static string SingularWithArticleEn(string category) => category switch
+    {
+        "viewpoint" => "a viewpoint",
+        "winery" => "a winery",
+        "restaurant" => "a restaurant",
+        "farm" => "a farm",
+        "lodging" => "lodging",
+        _ => "an extra experience"
+    };
+
+    private static string FormatCountedNounEs(string category, int count) => category switch
+    {
+        "viewpoint" => count == 1 ? "1 mirador" : $"{count} miradores",
+        "winery" => count == 1 ? "1 bodega" : $"{count} bodegas",
+        "restaurant" => count == 1 ? "1 comedor" : $"{count} comedores",
+        "farm" => count == 1 ? "1 finca" : $"{count} fincas",
+        "lodging" => count == 1 ? "1 hospedaje" : $"{count} hospedajes",
+        _ => count == 1 ? "1 experiencia" : $"{count} experiencias"
+    };
+
+    private static string FormatCountedNounEn(string category, int count) => category switch
+    {
+        "viewpoint" => count == 1 ? "1 viewpoint" : $"{count} viewpoints",
+        "winery" => count == 1 ? "1 winery" : $"{count} wineries",
+        "restaurant" => count == 1 ? "1 restaurant" : $"{count} restaurants",
+        "farm" => count == 1 ? "1 farm" : $"{count} farms",
+        "lodging" => count == 1 ? "1 lodging" : $"{count} lodgings",
+        _ => count == 1 ? "1 experience" : $"{count} experiences"
+    };
 
     public static IReadOnlyList<LatLng> BuildPolyline(LatLng cityCenter, IReadOnlyList<PlannedStop> stops)
     {

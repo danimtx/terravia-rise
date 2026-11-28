@@ -278,7 +278,9 @@ public sealed class GenerateAiRouteUseCase
                         activeReservations,
                         req.ExcludePlaceIds,
                         config,
-                        top14.Count);
+                        top14.Count,
+                        aiSelection.AssistantMessageEs,
+                        aiSelection.AssistantMessageEn);
 
                     totalSw.Stop();
                     var aiMetrics = new RouteMetricsDto(

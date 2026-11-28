@@ -1,5 +1,5 @@
 -- 110_transport_tarija.sql
--- 4 corredores reales de trufis/micros rurales del Valle Central de Tarija + paradas secuenciales
+-- 4 corredores reales de trufis/micros rurales del Valle Central de Tarija + paradas secuenciales alineadas a Ruta 45
 
 INSERT INTO public.transport_lines (
   id, city_id, name_es, name_en, origin_name, origin_location,
@@ -10,8 +10,8 @@ VALUES
   (
     'tja-concepcion',
     'tarija',
-    'Trufi Valle de la Concepción',
-    'Valle de la Concepción Shared Taxi',
+    'Trufi Valle de la Concepción (Ruta 45)',
+    'Valle de la Concepción Shared Taxi (Route 45)',
     'Parada al Chaco / Mercado Campesino',
     ST_SetSRID(ST_MakePoint(-64.7235, -21.5290), 4326)::geography,
     700,
@@ -24,10 +24,11 @@ VALUES
       ST_MakePoint(-64.7235, -21.5290),
       ST_MakePoint(-64.7005, -21.5630),
       ST_MakePoint(-64.6820, -21.5880),
-      ST_MakePoint(-64.6630, -21.6350),
+      ST_MakePoint(-64.6380, -21.6265),
+      ST_MakePoint(-64.6415, -21.6415),
       ST_MakePoint(-64.6455, -21.6960)
     ]), 4326)::geography,
-    'Relevamiento Sindicato Trufis Uriondo / Mercado Campesino Tarija'
+    'Relevamiento Sindicato Trufis Uriondo / Ruta 45 La Pintada - San Isidro'
   ),
   (
     'tja-calamuchita',
@@ -56,7 +57,7 @@ VALUES
     'Trufi Tomatitas — San Lorenzo',
     'Tomatitas — San Lorenzo Shared Taxi',
     'Parada del Norte / Puente San Martín',
-    ST_SetSRID(ST_MakePoint(-64.7380, -21.5190), 4326)::geography,
+    ST_SetSRID(ST_MakePoint(-64.7385, -21.5295), 4326)::geography,
     500,
     15,
     '06:00'::time,
@@ -64,7 +65,7 @@ VALUES
     '19:30'::time,
     25,
     ST_SetSRID(ST_MakeLine(ARRAY[
-      ST_MakePoint(-64.7380, -21.5190),
+      ST_MakePoint(-64.7385, -21.5295),
       ST_MakePoint(-64.7650, -21.4840),
       ST_MakePoint(-64.7560, -21.4560),
       ST_MakePoint(-64.7490, -21.4180),
@@ -111,12 +112,13 @@ ON CONFLICT (id) DO UPDATE SET
 -- Paradas secuenciales (idempotentes por UNIQUE (line_id, sequence))
 INSERT INTO public.transport_stops (line_id, name, sequence, minutes_from_origin, location)
 VALUES
-  -- tja-concepcion
+  -- tja-concepcion (incluye La Pintada y San Isidro/Ancón sobre Ruta 45)
   ('tja-concepcion', 'Parada al Chaco (Mercado Campesino)', 1, 0,  ST_SetSRID(ST_MakePoint(-64.7235, -21.5290), 4326)::geography),
   ('tja-concepcion', 'El Portillo',                         2, 8,  ST_SetSRID(ST_MakePoint(-64.7005, -21.5630), 4326)::geography),
-  ('tja-concepcion', 'Cruce Santa Ana',                     3, 15, ST_SetSRID(ST_MakePoint(-64.6820, -21.5880), 4326)::geography),
-  ('tja-concepcion', 'Muturayo',                            4, 24, ST_SetSRID(ST_MakePoint(-64.6630, -21.6350), 4326)::geography),
-  ('tja-concepcion', 'Plaza Valle de la Concepción',        5, 35, ST_SetSRID(ST_MakePoint(-64.6455, -21.6960), 4326)::geography),
+  ('tja-concepcion', 'Cruce Santa Ana',                     3, 14, ST_SetSRID(ST_MakePoint(-64.6820, -21.5880), 4326)::geography),
+  ('tja-concepcion', 'La Pintada (Ruta 45)',                4, 20, ST_SetSRID(ST_MakePoint(-64.6380, -21.6265), 4326)::geography),
+  ('tja-concepcion', 'Cruce San Isidro / Ancón (Ruta 45)',  5, 24, ST_SetSRID(ST_MakePoint(-64.6415, -21.6415), 4326)::geography),
+  ('tja-concepcion', 'Plaza Valle de la Concepción',        6, 35, ST_SetSRID(ST_MakePoint(-64.6455, -21.6960), 4326)::geography),
 
   -- tja-calamuchita
   ('tja-calamuchita', 'Parada al Chaco (Mercado Campesino)', 1, 0,  ST_SetSRID(ST_MakePoint(-64.7235, -21.5290), 4326)::geography),
@@ -125,7 +127,7 @@ VALUES
   ('tja-calamuchita', 'Plaza Valle de la Concepción',        4, 45, ST_SetSRID(ST_MakePoint(-64.6455, -21.6960), 4326)::geography),
 
   -- tja-san-lorenzo
-  ('tja-san-lorenzo', 'Parada del Norte (Puente San Martín)', 1, 0,  ST_SetSRID(ST_MakePoint(-64.7380, -21.5190), 4326)::geography),
+  ('tja-san-lorenzo', 'Puente San Martín (Loma de San Juan)', 1, 0,  ST_SetSRID(ST_MakePoint(-64.7385, -21.5295), 4326)::geography),
   ('tja-san-lorenzo', 'Balneario Tomatitas',                  2, 10, ST_SetSRID(ST_MakePoint(-64.7650, -21.4840), 4326)::geography),
   ('tja-san-lorenzo', 'Rancho Norte',                         3, 16, ST_SetSRID(ST_MakePoint(-64.7560, -21.4560), 4326)::geography),
   ('tja-san-lorenzo', 'Plaza San Lorenzo',                    4, 22, ST_SetSRID(ST_MakePoint(-64.7490, -21.4180), 4326)::geography),

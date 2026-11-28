@@ -122,7 +122,9 @@ public sealed record ItineraryResponse(
     string SummaryEs,
     string SummaryEn,
     RouteMetricsDto Metrics,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    string? AssistantMessageEs = null,
+    string? AssistantMessageEn = null);
 
 public sealed record ReplanStopRequest(
     Guid RejectedPlaceId,
@@ -244,7 +246,9 @@ public static class ItineraryMapper
         s.SummaryEs,
         s.SummaryEn,
         metrics,
-        s.Warnings);
+        s.Warnings,
+        s.AssistantMessageEs,
+        s.AssistantMessageEn);
 
     public static ScheduledItinerary ToDomain(ItineraryResponse dto, string mobility)
     {
@@ -328,6 +332,8 @@ public static class ItineraryMapper
             dto.SummaryEn,
             dto.Metrics.CandidatesConsidered,
             dto.Metrics.ValidationRepairs,
-            dto.Warnings);
+            dto.Warnings,
+            dto.AssistantMessageEs,
+            dto.AssistantMessageEn);
     }
 }
