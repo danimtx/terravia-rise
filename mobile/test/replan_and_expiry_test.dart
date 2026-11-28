@@ -122,6 +122,18 @@ class _ReplanFakeApiClient extends TerraViaApiClient {
         assistantMessageEs: 'Ruta base determinista armada sin IA.',
         assistantMessageEn: 'Deterministic baseline route built without AI.',
       );
+
+  @override
+  Future<BatchReservationsResponse> confirmAllItinerary(
+    String itineraryId, {
+    String? note,
+  }) async {
+    throw const TerraViaApiException(
+      statusCode: 500,
+      code: 'INTERNAL_ERROR',
+      message: 'Simulated backend failure on confirm-all.',
+    );
+  }
 }
 
 const _placeOldId = '11111111-1111-1111-1111-111111111111';
@@ -923,6 +935,117 @@ void main() {
       );
       expect(
         find.text('Ruta base determinista armada sin IA.'),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  });
+
+  group('Live Guide UX, auto-completion & silent confirmAll fallback', () {
+    test('LiveRouteProgressHelper auto-advances stops and completes on final arrival', () {
+      final stop1 = _stopOld(order: 1);
+      final stop2 = _stopNew(order: 2);
+      final stops = [stop1, stop2];
+
+      // Arriving within < 60m of stop 1 advances to stop 2 without completing yet
+      final afterFirst = LiveRouteProgressHelper.evaluatePosition(
+        userLocation: stop1.location.toLatLng(),
+        stops: stops,
+        steps: const [],
+        currentStopIndex: 0,
+        currentStepIndex: 0,
+        currentlyCompleted: false,
+      );
+      expect(afterFirst.activeStopIndex, 1);
+      expect(afterFirst.routeCompleted, isFalse);
+
+      // Arriving within < 60m of final stop auto-completes the route
+      final afterFinal = LiveRouteProgressHelper.evaluatePosition(
+        userLocation: stop2.location.toLatLng(),
+        stops: stops,
+        steps: const [],
+        currentStopIndex: 1,
+        currentStepIndex: 0,
+        currentlyCompleted: false,
+      );
+      expect(afterFinal.activeStopIndex, 1);
+      expect(afterFinal.routeCompleted, isTrue);
+    });
+
+    test('confirmAll hides backend errors and saves simulated confirmations locally', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final cache = LocalCacheStore(prefs);
+      await cache.saveActiveItinerary(_sampleItinerary());
+
+      final failingApi = _ReplanFakeApiClient(); // confirmAllItinerary throws/fails
+
+      final container = ProviderContainer(
+        overrides: [
+          localCacheStoreProvider.overrideWithValue(cache),
+          terraViaApiClientProvider.overrideWithValue(failingApi),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ok = await container.read(itineraryProvider.notifier).confirmAll();
+      expect(ok, isTrue);
+
+      final st = container.read(itineraryProvider);
+      expect(st.lastError, isNull);
+      expect(st.allConfirmed, isTrue);
+      expect(cache.getActiveReservations(), hasLength(1));
+      expect(cache.getActiveReservations().single.status, 'confirmed');
+    });
+
+    testWidgets('ActiveItineraryScreen shows 50/50 switcher below map, no GPS toggle button, and Terminar recorrido CTA', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final cache = LocalCacheStore(prefs);
+      await cache.saveActiveItinerary(_sampleItinerary());
+
+      final api = _ReplanFakeApiClient();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            localCacheStoreProvider.overrideWithValue(cache),
+            terraViaApiClientProvider.overrideWithValue(api),
+            streetRoutingServiceProvider.overrideWithValue(_FakeStreetRouting()),
+          ],
+          child: MaterialApp(
+            theme: TerraViaTheme.buildTheme(),
+            home: const ActiveItineraryScreen(),
+          ),
+        ),
+      );
+
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.text('Detalle y Reservas'), findsOneWidget);
+      expect(find.text('Guía en Vivo'), findsOneWidget);
+
+      await tester.tap(find.text('Guía en Vivo'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      // No manual GPS toggle button and no "Ya llegué" button
+      expect(find.text('Activar GPS en vivo'), findsNothing);
+      expect(find.text('GPS activo en vivo'), findsNothing);
+      expect(find.textContaining('Ya llegué'), findsNothing);
+
+      // "Terminar recorrido" CTA is visible and finishes route cleanly
+      final finishFinder = find.text('Terminar recorrido');
+      expect(finishFinder, findsOneWidget);
+      await tester.ensureVisible(finishFinder);
+      await tester.tap(finishFinder);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(
+        find.text('Recorrido terminado. ¡Gracias por viajar con TerraVia!'),
         findsOneWidget,
       );
 
