@@ -161,22 +161,23 @@ public sealed class TelegramUpdateHandler
 
             if (text.StartsWith("/start", StringComparison.OrdinalIgnoreCase))
             {
-                var parts = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var parts = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
                 if (parts.Length < 2)
                 {
                     await bot.SendMessage(
                         chatId: chatId,
-                        text: "👋 ¡Hola! Para vincular tu establecimiento envía `/start CODIGO` (ej. `/start TJA-BENIGNO-01`).",
+                        text: "👋 ¡Hola! Para vincular tu establecimiento envía /start TJA-BENIGNO-01 (sin comillas ni <>).",
                         cancellationToken: ct);
                     return;
                 }
 
-                var linkedPlace = await producerRepo.LinkProducerByCodeAsync(parts[1].Trim(), chatId, ct);
+                var rawCode = parts[1].Trim().Trim('<', '>', '`', '"', '\'', '.', ',');
+                var linkedPlace = await producerRepo.LinkProducerByCodeAsync(rawCode, chatId, ct);
                 if (linkedPlace is null)
                 {
                     await bot.SendMessage(
                         chatId: chatId,
-                        text: $"⚠️ No encontramos ningún establecimiento con el código '{parts[1].Trim()}'. Verifica e intenta de nuevo.",
+                        text: $"⚠️ No encontramos ningún establecimiento con el código '{rawCode}'. Prueba por ejemplo: /start TJA-BENIGNO-01",
                         cancellationToken: ct);
                     return;
                 }
