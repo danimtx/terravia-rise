@@ -3,6 +3,8 @@ using Microsoft.Extensions.Logging;
 using Telegram.Bot;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.ReplyMarkups;
+using TerraVia.Application.Catalog;
+using TerraVia.Application.Common;
 using TerraVia.Application.ProducerAssistant;
 using TerraVia.Application.Reservations;
 
@@ -228,6 +230,18 @@ public sealed class TelegramUpdateHandler
 
             try
             {
+                var clock = scope.ServiceProvider.GetRequiredService<IClock>();
+                var catalogRepo = scope.ServiceProvider.GetRequiredService<ICatalogRepository>();
+                var city = await catalogRepo.GetCityByIdAsync(linked.CityId, ct);
+                var today = clock.TodayInTimezone(city?.Timezone ?? "America/La_Paz");
+
+                var existing = await producerRepo.FindDuplicateDailyDraftAsync(linked.Id, today, text, checkStructuredFields: false, ct: ct);
+                if (existing is not null)
+                {
+                    await SendDuplicateDraftReplyAsync(bot, chatId, linked, today, existing, ct);
+                    return;
+                }
+
                 var parsed = await ai.InterpretTextAsync(text, linked, ct);
                 await RouteAssistantInterpretationAsync(bot, scope.ServiceProvider, chatId, linked, parsed, "telegram_text", ct);
             }
@@ -309,11 +323,53 @@ public sealed class TelegramUpdateHandler
         }
 
         var draftUc = sp.GetRequiredService<CreateProducerUpdateDraftUseCase>();
-        var (draftId, preview) = await draftUc.ExecuteAsync(place, parsed, source, ct);
+        var outcome = await draftUc.ExecuteAsync(place, parsed, source, ct);
+
+        if (outcome.IsAlreadyPublished)
+        {
+            await bot.SendMessage(chatId: chatId, text: outcome.PreviewText, cancellationToken: ct);
+            return;
+        }
 
         var kb = new InlineKeyboardMarkup()
-            .AddButton(InlineKeyboardButton.WithCallbackData("✅ Publicar en el mapa", $"u:{draftId}:p"))
-            .AddButton(InlineKeyboardButton.WithCallbackData("🗑 Descartar", $"u:{draftId}:d"));
+            .AddButton(InlineKeyboardButton.WithCallbackData("✅ Publicar en el mapa", $"u:{outcome.DraftId}:p"))
+            .AddButton(InlineKeyboardButton.WithCallbackData("🗑 Descartar", $"u:{outcome.DraftId}:d"));
+
+        await bot.SendMessage(chatId: chatId, text: outcome.PreviewText, replyMarkup: kb, cancellationToken: ct);
+    }
+
+    private static async Task SendDuplicateDraftReplyAsync(
+        ITelegramBotClient bot,
+        long chatId,
+        Domain.Catalog.Place place,
+        DateOnly today,
+        ProducerDraftRecord existing,
+        CancellationToken ct)
+    {
+        if (existing.Status == "published")
+        {
+            await bot.SendMessage(
+                chatId: chatId,
+                text: $"ℹ️ Ya tienes publicada esa misma novedad hoy ({today:dd/MM}) para {place.NameEs}. No se volvió a duplicar en la base de datos.",
+                cancellationToken: ct);
+            return;
+        }
+
+        var preview = CreateProducerUpdateDraftUseCase.BuildPreviewText(
+            place.NameEs,
+            today,
+            existing.IsOpenToday,
+            existing.CapacityOverride,
+            existing.SpecialEs,
+            existing.SpecialEn,
+            existing.PriceCentavos,
+            existing.AvailableUntil,
+            existing.RawTranscript,
+            "ℹ️ Ya tienes este borrador pendiente (no se creó un duplicado):");
+
+        var kb = new InlineKeyboardMarkup()
+            .AddButton(InlineKeyboardButton.WithCallbackData("✅ Publicar en el mapa", $"u:{existing.Id}:p"))
+            .AddButton(InlineKeyboardButton.WithCallbackData("🗑 Descartar", $"u:{existing.Id}:d"));
 
         await bot.SendMessage(chatId: chatId, text: preview, replyMarkup: kb, cancellationToken: ct);
     }

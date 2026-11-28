@@ -1,5 +1,6 @@
 using TerraVia.Application.Catalog;
 using TerraVia.Application.Common;
+using TerraVia.Application.ProducerAssistant;
 using TerraVia.Application.Reservations;
 using TerraVia.Domain.Catalog;
 using TerraVia.Domain.Common;
@@ -161,6 +162,108 @@ public class RatingsAndTransportStatusTests
             useCase.ExecuteAsync(confirmedId, new RateReservationRequest(4), sessionA));
         Assert.Equal(409, dupEx.StatusCode);
         Assert.Equal(ErrorCodes.ReservationAlreadyRated, dupEx.Code);
+    }
+
+    [Fact]
+    public async Task CreateProducerUpdateDraftUseCase_DoesNotDuplicateIdenticalDailyUpdate()
+    {
+        var place = new Place(
+            Guid.NewGuid(), "tarija", "don-benigno", "valle_concepcion",
+            "Viñedo Don Benigno", "Don Benigno", "winery", "family", 14, "", "",
+            ["vino"], new LatLng(-21.6932, -64.6551), 3000, 60, AlwaysOpen, true, 123, null, Array.Empty<Guid>());
+
+        var producerRepo = new FakeProducerRepository();
+        var catalogRepo = new FakeCityOnlyCatalogRepository(Tarija);
+        var clock = new FixedClock(new DateOnly(2026, 11, 28));
+
+        var uc = new CreateProducerUpdateDraftUseCase(producerRepo, catalogRepo, clock);
+        var interp = new ProducerAssistantInterpretation(
+            "update_daily_status", 1, true, null, "Chancho a la cruz", "Wood-fired pork", 4500, null, "Chancho a la cruz a 45 Bs");
+
+        var first = await uc.ExecuteAsync(place, interp, "telegram_text");
+        var second = await uc.ExecuteAsync(place, interp, "telegram_text");
+
+        Assert.False(first.IsDuplicate);
+        Assert.True(second.IsDuplicate);
+        Assert.False(second.IsAlreadyPublished);
+        Assert.Equal(first.DraftId, second.DraftId);
+        Assert.Single(producerRepo.Drafts);
+
+        await producerRepo.PublishDailyDraftAsync(first.DraftId);
+        var third = await uc.ExecuteAsync(place, interp, "telegram_text");
+        Assert.True(third.IsDuplicate);
+        Assert.True(third.IsAlreadyPublished);
+        Assert.Single(producerRepo.Drafts);
+    }
+
+    private sealed class FixedClock(DateOnly today) : IClock
+    {
+        public DateTimeOffset UtcNow => new(today.ToDateTime(new TimeOnly(12, 0)), TimeSpan.FromHours(-4));
+        public DateOnly TodayInTimezone(string timezone) => today;
+        public TimeOnly NowInTimezone(string timezone) => new(12, 0);
+    }
+
+    private sealed class FakeProducerRepository : IProducerRepository
+    {
+        public List<ProducerDraftRecord> Drafts { get; } = new();
+
+        public Task<ProducerDraftRecord?> FindDuplicateDailyDraftAsync(
+            Guid placeId, DateOnly validDate, string transcript, bool checkStructuredFields = false,
+            bool isOpenToday = true, int? capacityOverride = null, string? specialEs = null,
+            int? priceCentavos = null, TimeOnly? availableUntil = null, CancellationToken ct = default)
+        {
+            var match = Drafts.LastOrDefault(d =>
+                d.PlaceId == placeId &&
+                d.ValidDate == validDate &&
+                d.Status is "draft" or "published" &&
+                (string.Equals(d.RawTranscript.Trim(), transcript.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                 (checkStructuredFields && d.IsOpenToday == isOpenToday && d.CapacityOverride == capacityOverride &&
+                  string.Equals((d.SpecialEs ?? "").Trim(), (specialEs ?? "").Trim(), StringComparison.OrdinalIgnoreCase) &&
+                  d.PriceCentavos == priceCentavos && d.AvailableUntil == availableUntil)));
+            return Task.FromResult(match);
+        }
+
+        public Task<Guid> CreateDailyDraftAsync(ProducerDraftRecord draft, CancellationToken ct = default)
+        {
+            Drafts.Add(draft);
+            return Task.FromResult(draft.Id);
+        }
+
+        public Task<bool> PublishDailyDraftAsync(Guid draftId, CancellationToken ct = default)
+        {
+            var idx = Drafts.FindIndex(d => d.Id == draftId && d.Status == "draft");
+            if (idx < 0) return Task.FromResult(false);
+            Drafts[idx] = Drafts[idx] with { Status = "published" };
+            return Task.FromResult(true);
+        }
+
+        public Task<Place?> LinkProducerByCodeAsync(string linkCode, long chatId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<Place?> GetPlaceByTelegramChatIdAsync(long chatId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<ProducerAgendaSlot>> GetProducerAgendaAsync(Guid placeId, DateOnly fromDate, int days, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<DailySpecial?> GetTodayDailyUpdateAsync(Guid placeId, DateOnly validDate, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<ProducerDraftRecord?> GetDailyDraftAsync(Guid draftId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<bool> DiscardDailyDraftAsync(Guid draftId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task ClosePlaceTodayAsync(Guid placeId, string cityId, DateOnly validDate, CancellationToken ct = default) => throw new NotImplementedException();
+    }
+
+    private sealed class FakeCityOnlyCatalogRepository(City city) : ICatalogRepository
+    {
+        public bool IsConfigured => true;
+        public Task<City?> GetCityByIdAsync(string cityId, CancellationToken ct = default) => Task.FromResult<City?>(city);
+        public Task<bool> PingDatabaseAsync(CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<City>> GetActiveCitiesAsync(CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<CatalogLoadResult?> LoadCityCatalogAsync(string cityId, DateOnly date, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<Place>> GetActivePlacesAsync(string? cityId = null, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<Place?> GetPlaceByIdAsync(Guid placeId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<TransportLine>> GetTransportLinesByCityAsync(string cityId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<DailySpecial>> GetDailyUpdatesByCityAndDateAsync(string cityId, DateOnly date, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<ExistingSlotReservation>> GetActiveReservationsByCityAndDateAsync(string cityId, DateOnly date, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<HybridMatchCandidate>> MatchPlacesHybridAsync(string cityId, float[]? queryEmbedding, int maxPricePerPersonCentavos, string mobility, int minUnitCapacity, int maxWalkMinutes, int limit, DateOnly visitDate, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<Guid>> GetSimilarPlacesAsync(Guid placeId, int limit = 5, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<int> UpdatePlaceEmbeddingAsync(Guid placeId, float[] embedding, string modelName, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<InstitutionalStatRow>> GetInstitutionalStatsRowsAsync(string cityId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<DemoResetResult> ResetDemoStateAsync(bool clearItineraries, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<bool> UpdateTransportLineStatusAsync(string lineId, string serviceStatus, string? statusMessageEs, string? statusMessageEn, CancellationToken ct = default) => throw new NotImplementedException();
     }
 
     private static Reservation MakeReservation(Guid id, Guid placeId, Guid sessionId, string status) => new(

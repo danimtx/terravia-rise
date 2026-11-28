@@ -83,6 +83,59 @@ public sealed class ProducerRepository : IProducerRepository
             new CommandDefinition(sql, new { PlaceId = placeId, ValidDate = validDate }, cancellationToken: ct));
     }
 
+    public async Task<ProducerDraftRecord?> FindDuplicateDailyDraftAsync(
+        Guid placeId,
+        DateOnly validDate,
+        string transcript,
+        bool checkStructuredFields = false,
+        bool isOpenToday = true,
+        int? capacityOverride = null,
+        string? specialEs = null,
+        int? priceCentavos = null,
+        TimeOnly? availableUntil = null,
+        CancellationToken ct = default)
+    {
+        await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
+        const string sql = """
+            SELECT id, place_id, city_id, valid_date, is_open_today, capacity_override,
+                   special_es, special_en, price_centavos, available_until,
+                   source, raw_transcript, status
+            FROM public.place_daily_drafts
+            WHERE place_id = @PlaceId
+              AND valid_date = @ValidDate
+              AND status IN ('draft', 'published')
+              AND (
+                LOWER(BTRIM(raw_transcript)) = LOWER(BTRIM(@Transcript))
+                OR (
+                  @CheckFields = true
+                  AND is_open_today = @IsOpenToday
+                  AND capacity_override IS NOT DISTINCT FROM @CapacityOverride
+                  AND LOWER(COALESCE(BTRIM(special_es), '')) = LOWER(COALESCE(BTRIM(@SpecialEs), ''))
+                  AND price_centavos IS NOT DISTINCT FROM @PriceCentavos
+                  AND available_until IS NOT DISTINCT FROM @AvailableUntil
+                )
+              )
+            ORDER BY created_at DESC
+            LIMIT 1;
+            """;
+
+        return await conn.QuerySingleOrDefaultAsync<ProducerDraftRecord>(new CommandDefinition(
+            sql,
+            new
+            {
+                PlaceId = placeId,
+                ValidDate = validDate,
+                Transcript = transcript,
+                CheckFields = checkStructuredFields,
+                IsOpenToday = isOpenToday,
+                CapacityOverride = capacityOverride,
+                SpecialEs = specialEs,
+                PriceCentavos = priceCentavos,
+                AvailableUntil = availableUntil
+            },
+            cancellationToken: ct));
+    }
+
     public async Task<Guid> CreateDailyDraftAsync(ProducerDraftRecord draft, CancellationToken ct = default)
     {
         await using var conn = await _connectionFactory.OpenConnectionAsync(ct);

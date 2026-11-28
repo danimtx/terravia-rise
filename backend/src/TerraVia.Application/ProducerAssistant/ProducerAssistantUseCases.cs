@@ -31,12 +31,29 @@ public sealed record ProducerDraftRecord(
     string RawTranscript,
     string Status);
 
+public sealed record ProducerDraftOutcome(
+    Guid DraftId,
+    string PreviewText,
+    bool IsDuplicate,
+    bool IsAlreadyPublished);
+
 public interface IProducerRepository
 {
     Task<Place?> LinkProducerByCodeAsync(string linkCode, long chatId, CancellationToken ct = default);
     Task<Place?> GetPlaceByTelegramChatIdAsync(long chatId, CancellationToken ct = default);
     Task<IReadOnlyList<ProducerAgendaSlot>> GetProducerAgendaAsync(Guid placeId, DateOnly fromDate, int days, CancellationToken ct = default);
     Task<DailySpecial?> GetTodayDailyUpdateAsync(Guid placeId, DateOnly validDate, CancellationToken ct = default);
+    Task<ProducerDraftRecord?> FindDuplicateDailyDraftAsync(
+        Guid placeId,
+        DateOnly validDate,
+        string transcript,
+        bool checkStructuredFields = false,
+        bool isOpenToday = true,
+        int? capacityOverride = null,
+        string? specialEs = null,
+        int? priceCentavos = null,
+        TimeOnly? availableUntil = null,
+        CancellationToken ct = default);
     Task<Guid> CreateDailyDraftAsync(ProducerDraftRecord draft, CancellationToken ct = default);
     Task<ProducerDraftRecord?> GetDailyDraftAsync(Guid draftId, CancellationToken ct = default);
     Task<bool> PublishDailyDraftAsync(Guid draftId, CancellationToken ct = default);
@@ -101,7 +118,7 @@ public sealed class CreateProducerUpdateDraftUseCase
         _clock = clock;
     }
 
-    public async Task<(Guid DraftId, string PreviewText)> ExecuteAsync(
+    public async Task<ProducerDraftOutcome> ExecuteAsync(
         Place place,
         ProducerAssistantInterpretation parsed,
         string source,
@@ -109,6 +126,48 @@ public sealed class CreateProducerUpdateDraftUseCase
     {
         var city = await _catalogRepository.GetCityByIdAsync(place.CityId, ct);
         var today = _clock.TodayInTimezone(city?.Timezone ?? "America/La_Paz");
+
+        var existing = await _producerRepository.FindDuplicateDailyDraftAsync(
+            place.Id,
+            today,
+            parsed.Transcript,
+            checkStructuredFields: true,
+            parsed.IsOpenToday,
+            parsed.CapacityOverride,
+            parsed.SpecialEs,
+            parsed.PriceCentavos,
+            parsed.AvailableUntil,
+            ct);
+
+        if (existing is not null)
+        {
+            if (existing.Status == "published")
+            {
+                return new ProducerDraftOutcome(
+                    existing.Id,
+                    $"ℹ️ Ya tienes publicada esa misma novedad hoy ({today:dd/MM}) para {place.NameEs}. No se volvió a duplicar en la base de datos.",
+                    IsDuplicate: true,
+                    IsAlreadyPublished: true);
+            }
+
+            var dupPreview = BuildPreviewText(
+                place.NameEs,
+                today,
+                existing.IsOpenToday,
+                existing.CapacityOverride,
+                existing.SpecialEs,
+                existing.SpecialEn,
+                existing.PriceCentavos,
+                existing.AvailableUntil,
+                existing.RawTranscript,
+                "ℹ️ Ya tienes este borrador pendiente (no se creó un duplicado):");
+
+            return new ProducerDraftOutcome(
+                existing.Id,
+                dupPreview,
+                IsDuplicate: true,
+                IsAlreadyPublished: false);
+        }
 
         var draftId = Guid.NewGuid();
         var record = new ProducerDraftRecord(
@@ -128,15 +187,42 @@ public sealed class CreateProducerUpdateDraftUseCase
 
         await _producerRepository.CreateDailyDraftAsync(record, ct);
 
-        var openText = parsed.IsOpenToday ? "✅ Abierto hoy" : "🔒 Cerrado hoy";
-        var capText = parsed.CapacityOverride.HasValue ? $"\n👥 Aforo hoy: {parsed.CapacityOverride} personas" : string.Empty;
-        var specEs = !string.IsNullOrWhiteSpace(parsed.SpecialEs) ? $"\n🔥 Especial (ES): {parsed.SpecialEs}" : string.Empty;
-        var specEn = !string.IsNullOrWhiteSpace(parsed.SpecialEn) ? $"\n🌎 English: {parsed.SpecialEn}" : string.Empty;
-        var price = parsed.PriceCentavos.HasValue ? $"\n💵 Precio: Bs {parsed.PriceCentavos.Value / 100m:0.##}" : string.Empty;
-        var until = parsed.AvailableUntil.HasValue ? $"\n⏰ Disponible hasta: {parsed.AvailableUntil.Value:HH\\:mm}" : string.Empty;
+        var preview = BuildPreviewText(
+            place.NameEs,
+            today,
+            parsed.IsOpenToday,
+            parsed.CapacityOverride,
+            parsed.SpecialEs,
+            parsed.SpecialEn,
+            parsed.PriceCentavos,
+            parsed.AvailableUntil,
+            parsed.Transcript,
+            $"📝 Borrador listo para {place.NameEs} ({today:dd/MM}):");
 
-        var preview = $"📝 Borrador listo para {place.NameEs} ({today:dd/MM}):\n{openText}{capText}{specEs}{specEn}{price}{until}\n\n🎙️ \"{parsed.Transcript}\"\n\n¿Publicamos esta actualización en el mapa en vivo?";
-        return (draftId, preview);
+        return new ProducerDraftOutcome(draftId, preview, IsDuplicate: false, IsAlreadyPublished: false);
+    }
+
+    public static string BuildPreviewText(
+        string placeNameEs,
+        DateOnly date,
+        bool isOpenToday,
+        int? capacityOverride,
+        string? specialEs,
+        string? specialEn,
+        int? priceCentavos,
+        TimeOnly? availableUntil,
+        string transcript,
+        string? header = null)
+    {
+        var top = header ?? $"📝 Borrador listo para {placeNameEs} ({date:dd/MM}):";
+        var openText = isOpenToday ? "✅ Abierto hoy" : "🔒 Cerrado hoy";
+        var capText = capacityOverride.HasValue ? $"\n👥 Aforo hoy: {capacityOverride} personas" : string.Empty;
+        var specEs = !string.IsNullOrWhiteSpace(specialEs) ? $"\n🔥 Especial (ES): {specialEs}" : string.Empty;
+        var specEn = !string.IsNullOrWhiteSpace(specialEn) ? $"\n🌎 English: {specialEn}" : string.Empty;
+        var price = priceCentavos.HasValue ? $"\n💵 Precio: Bs {priceCentavos.Value / 100m:0.##}" : string.Empty;
+        var until = availableUntil.HasValue ? $"\n⏰ Disponible hasta: {availableUntil.Value:HH\\:mm}" : string.Empty;
+
+        return $"{top}\n{openText}{capText}{specEs}{specEn}{price}{until}\n\n🎙️ \"{transcript}\"\n\n¿Publicamos esta actualización en el mapa en vivo?";
     }
 }
 
