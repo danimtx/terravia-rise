@@ -428,16 +428,16 @@ public sealed class GeminiProducerAssistant : IProducerAssistantAi
 
     public bool IsConfigured => _factory.IsConfigured;
 
-    public Task<ProducerAssistantInterpretation> InterpretTextAsync(string text, Place place, CancellationToken ct = default)
-        => InterpretContentAsync(new Content { Parts = [new Part { Text = BuildPrompt(place, text) }] }, ct);
+    public Task<ProducerAssistantInterpretation> InterpretTextAsync(string text, Place place, DateOnly today, CancellationToken ct = default)
+        => InterpretContentAsync(new Content { Parts = [new Part { Text = BuildPrompt(place, text, today) }] }, ct);
 
-    public Task<ProducerAssistantInterpretation> InterpretVoiceOggAsync(byte[] oggBytes, Place place, CancellationToken ct = default)
+    public Task<ProducerAssistantInterpretation> InterpretVoiceOggAsync(byte[] oggBytes, Place place, DateOnly today, CancellationToken ct = default)
     {
         var content = new Content
         {
             Parts =
             [
-                new Part { Text = BuildPrompt(place, null) },
+                new Part { Text = BuildPrompt(place, null, today) },
                 new Part { InlineData = new Blob { MimeType = "audio/ogg", Data = oggBytes } }
             ]
         };
@@ -454,6 +454,7 @@ public sealed class GeminiProducerAssistant : IProducerAssistantAi
             {
                 intent = new { type = "string", @enum = new[] { "query_agenda", "update_daily_status" } },
                 agendaDaysAhead = new { type = "integer", minimum = 1, maximum = 14 },
+                targetDateOffsetDays = new { type = "integer", minimum = 0, maximum = 14 },
                 isOpenToday = new { type = "boolean" },
                 capacityOverride = new { type = new[] { "integer", "null" }, minimum = 1, maximum = 200 },
                 specialEs = new { type = new[] { "string", "null" }, maxLength = 140 },
@@ -464,7 +465,7 @@ public sealed class GeminiProducerAssistant : IProducerAssistantAi
             },
             required = new[]
             {
-                "intent", "agendaDaysAhead", "isOpenToday", "capacityOverride",
+                "intent", "agendaDaysAhead", "targetDateOffsetDays", "isOpenToday", "capacityOverride",
                 "specialEs", "specialEn", "priceCentavos", "availableUntil", "transcript"
             }
         };
@@ -503,13 +504,16 @@ public sealed class GeminiProducerAssistant : IProducerAssistantAi
             parsed.SpecialEn,
             parsed.PriceCentavos,
             until,
-            parsed.Transcript);
+            parsed.Transcript,
+            Math.Clamp(parsed.TargetDateOffsetDays, 0, 14));
     }
 
-    private static string BuildPrompt(Place place, string? text)
+    private static string BuildPrompt(Place place, string? text, DateOnly today)
     {
         var basePrompt = $"You are the assistant for rural host '{place.NameEs}' (base maxCapacity: {place.MaxCapacity}, city: {place.CityId}). " +
-                         "Classify whether the host is asking about their reservation schedule ('query_agenda') or updating today's capacity/menu/status ('update_daily_status'). " +
+                         $"Today's date is {today:yyyy-MM-dd} ({today.DayOfWeek}). " +
+                         "Classify whether the host is asking about their reservation schedule ('query_agenda') or updating capacity/menu/status ('update_daily_status'). " +
+                         "Set targetDateOffsetDays = 0 if the update applies to today (or no date is mentioned), 1 if it applies to tomorrow ('mañana'), or N (0..14) days from today if they mention another upcoming day (e.g. Sunday/lunes/etc.). " +
                          "Convert prices mentioned in Bolivianos (Bs) into integer centavos (1 Bs = 100 centavos). Translate any special dish/experience into concise Spanish (specialEs) and English (specialEn).";
 
         return string.IsNullOrWhiteSpace(text)
@@ -521,6 +525,7 @@ public sealed class GeminiProducerAssistant : IProducerAssistantAi
     {
         public string Intent { get; set; } = "update_daily_status";
         public int AgendaDaysAhead { get; set; } = 2;
+        public int TargetDateOffsetDays { get; set; } = 0;
         public bool IsOpenToday { get; set; } = true;
         public int? CapacityOverride { get; set; }
         public string? SpecialEs { get; set; }

@@ -14,7 +14,8 @@ public sealed record ProducerAssistantInterpretation(
     string? SpecialEn,
     int? PriceCentavos,
     TimeOnly? AvailableUntil,
-    string Transcript);
+    string Transcript,
+    int TargetDateOffsetDays = 0);
 
 public sealed record ProducerDraftRecord(
     Guid Id,
@@ -43,6 +44,7 @@ public interface IProducerRepository
     Task<Place?> GetPlaceByTelegramChatIdAsync(long chatId, CancellationToken ct = default);
     Task<IReadOnlyList<ProducerAgendaSlot>> GetProducerAgendaAsync(Guid placeId, DateOnly fromDate, int days, CancellationToken ct = default);
     Task<DailySpecial?> GetTodayDailyUpdateAsync(Guid placeId, DateOnly validDate, CancellationToken ct = default);
+    Task<IReadOnlyDictionary<DateOnly, DailySpecial>> GetDailyUpdatesInRangeAsync(Guid placeId, DateOnly fromDate, DateOnly toDate, CancellationToken ct = default);
     Task<ProducerDraftRecord?> FindDuplicateDailyDraftAsync(
         Guid placeId,
         DateOnly validDate,
@@ -64,8 +66,8 @@ public interface IProducerRepository
 public interface IProducerAssistantAi
 {
     bool IsConfigured { get; }
-    Task<ProducerAssistantInterpretation> InterpretTextAsync(string text, Place place, CancellationToken ct = default);
-    Task<ProducerAssistantInterpretation> InterpretVoiceOggAsync(byte[] oggBytes, Place place, CancellationToken ct = default);
+    Task<ProducerAssistantInterpretation> InterpretTextAsync(string text, Place place, DateOnly today, CancellationToken ct = default);
+    Task<ProducerAssistantInterpretation> InterpretVoiceOggAsync(byte[] oggBytes, Place place, DateOnly today, CancellationToken ct = default);
 }
 
 public sealed class GetProducerAgendaUseCase
@@ -95,9 +97,9 @@ public sealed class GetProducerAgendaUseCase
         var clampedDays = Math.Clamp(days, 1, 14);
 
         var slots = await _producerRepository.GetProducerAgendaAsync(place.Id, today, clampedDays, ct);
-        var todayUpdate = await _producerRepository.GetTodayDailyUpdateAsync(place.Id, today, ct);
+        var updates = await _producerRepository.GetDailyUpdatesInRangeAsync(place.Id, today, today.AddDays(clampedDays - 1), ct);
 
-        var text = ProducerAgendaFormatter.FormatAgenda(place, today, clampedDays, slots, todayUpdate);
+        var text = ProducerAgendaFormatter.FormatAgenda(place, today, clampedDays, slots, updates);
         return (place, text);
     }
 }
@@ -126,10 +128,11 @@ public sealed class CreateProducerUpdateDraftUseCase
     {
         var city = await _catalogRepository.GetCityByIdAsync(place.CityId, ct);
         var today = _clock.TodayInTimezone(city?.Timezone ?? "America/La_Paz");
+        var targetDate = today.AddDays(Math.Clamp(parsed.TargetDateOffsetDays, 0, 14));
 
         var existing = await _producerRepository.FindDuplicateDailyDraftAsync(
             place.Id,
-            today,
+            targetDate,
             parsed.Transcript,
             checkStructuredFields: true,
             parsed.IsOpenToday,
@@ -143,15 +146,17 @@ public sealed class CreateProducerUpdateDraftUseCase
         {
             if (existing.Status == "published")
             {
+                var whenLabel = FormatWhenLabel(existing.ValidDate, today);
                 return new ProducerDraftOutcome(
                     existing.Id,
-                    $"ℹ️ Ya tienes publicada esa misma novedad hoy ({today:dd/MM}) para {place.NameEs}. No se volvió a duplicar en la base de datos.",
+                    $"ℹ️ Ya tienes publicada esa misma novedad para {whenLabel} en {place.NameEs}. No se volvió a duplicar en la base de datos.",
                     IsDuplicate: true,
                     IsAlreadyPublished: true);
             }
 
             var dupPreview = BuildPreviewText(
                 place.NameEs,
+                existing.ValidDate,
                 today,
                 existing.IsOpenToday,
                 existing.CapacityOverride,
@@ -174,7 +179,7 @@ public sealed class CreateProducerUpdateDraftUseCase
             draftId,
             place.Id,
             place.CityId,
-            today,
+            targetDate,
             parsed.IsOpenToday,
             parsed.CapacityOverride,
             parsed.SpecialEs,
@@ -189,6 +194,7 @@ public sealed class CreateProducerUpdateDraftUseCase
 
         var preview = BuildPreviewText(
             place.NameEs,
+            targetDate,
             today,
             parsed.IsOpenToday,
             parsed.CapacityOverride,
@@ -196,15 +202,25 @@ public sealed class CreateProducerUpdateDraftUseCase
             parsed.SpecialEn,
             parsed.PriceCentavos,
             parsed.AvailableUntil,
-            parsed.Transcript,
-            $"📝 Borrador listo para {place.NameEs} ({today:dd/MM}):");
+            parsed.Transcript);
 
         return new ProducerDraftOutcome(draftId, preview, IsDuplicate: false, IsAlreadyPublished: false);
     }
 
+    public static string FormatWhenLabel(DateOnly targetDate, DateOnly today)
+    {
+        if (targetDate == today)
+            return $"HOY ({targetDate:dd/MM})";
+
+        var es = System.Globalization.CultureInfo.GetCultureInfo("es-BO");
+        var dayText = targetDate.ToString("ddd dd/MM", es);
+        return $"{char.ToUpper(dayText[0])}{dayText[1..]}";
+    }
+
     public static string BuildPreviewText(
         string placeNameEs,
-        DateOnly date,
+        DateOnly targetDate,
+        DateOnly today,
         bool isOpenToday,
         int? capacityOverride,
         string? specialEs,
@@ -214,15 +230,24 @@ public sealed class CreateProducerUpdateDraftUseCase
         string transcript,
         string? header = null)
     {
-        var top = header ?? $"📝 Borrador listo para {placeNameEs} ({date:dd/MM}):";
-        var openText = isOpenToday ? "✅ Abierto hoy" : "🔒 Cerrado hoy";
-        var capText = capacityOverride.HasValue ? $"\n👥 Aforo hoy: {capacityOverride} personas" : string.Empty;
+        var isToday = targetDate == today;
+        var whenLabel = FormatWhenLabel(targetDate, today);
+        var top = header ?? $"📝 Borrador listo para {placeNameEs} — {whenLabel}:";
+        var openText = isOpenToday
+            ? (isToday ? "✅ Abierto hoy" : $"✅ Abierto el {targetDate:dd/MM}")
+            : (isToday ? "🔒 Cerrado hoy" : $"🔒 Cerrado el {targetDate:dd/MM}");
+        var capText = capacityOverride.HasValue
+            ? (isToday ? $"\n👥 Aforo hoy: {capacityOverride} personas" : $"\n👥 Aforo ({targetDate:dd/MM}): {capacityOverride} personas")
+            : string.Empty;
         var specEs = !string.IsNullOrWhiteSpace(specialEs) ? $"\n🔥 Especial (ES): {specialEs}" : string.Empty;
         var specEn = !string.IsNullOrWhiteSpace(specialEn) ? $"\n🌎 English: {specialEn}" : string.Empty;
         var price = priceCentavos.HasValue ? $"\n💵 Precio: Bs {priceCentavos.Value / 100m:0.##}" : string.Empty;
         var until = availableUntil.HasValue ? $"\n⏰ Disponible hasta: {availableUntil.Value:HH\\:mm}" : string.Empty;
+        var publishQuestion = isToday
+            ? "¿Publicamos esta actualización en el mapa en vivo?"
+            : $"¿Guardamos esta novedad programada para el {whenLabel}?";
 
-        return $"{top}\n{openText}{capText}{specEs}{specEn}{price}{until}\n\n🎙️ \"{transcript}\"\n\n¿Publicamos esta actualización en el mapa en vivo?";
+        return $"{top}\n{openText}{capText}{specEs}{specEn}{price}{until}\n\n🎙️ \"{transcript}\"\n\n{publishQuestion}";
     }
 }
 
@@ -250,9 +275,15 @@ public sealed class PublishProducerUpdateUseCase
             return "⚠️ Borrador no encontrado o no pertenece a tu establecimiento.";
 
         var published = await _producerRepository.PublishDailyDraftAsync(draftId, ct);
-        return published
-            ? $"✅ ¡Publicado en el mapa en vivo! — {place.NameEs}"
-            : "ℹ️ Este borrador ya había sido procesado.";
+        if (!published)
+            return "ℹ️ Este borrador ya había sido procesado.";
+
+        var city = await _catalogRepository.GetCityByIdAsync(place.CityId, ct);
+        var today = _clock.TodayInTimezone(city?.Timezone ?? "America/La_Paz");
+
+        return draft.ValidDate == today
+            ? $"✅ ¡Publicado en la aplicacion terravia para HOY ({draft.ValidDate:dd/MM})! — {place.NameEs}"
+            : $"✅ ¡Programado para el {CreateProducerUpdateDraftUseCase.FormatWhenLabel(draft.ValidDate, today)}! Ese día aparecerá automáticamente como HOY en el mapa. — {place.NameEs}";
     }
 
     public async Task<string> DiscardDraftAsync(Guid draftId, long chatId, CancellationToken ct = default)

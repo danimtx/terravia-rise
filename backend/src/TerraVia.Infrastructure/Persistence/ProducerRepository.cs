@@ -83,6 +83,25 @@ public sealed class ProducerRepository : IProducerRepository
             new CommandDefinition(sql, new { PlaceId = placeId, ValidDate = validDate }, cancellationToken: ct));
     }
 
+    public async Task<IReadOnlyDictionary<DateOnly, DailySpecial>> GetDailyUpdatesInRangeAsync(
+        Guid placeId,
+        DateOnly fromDate,
+        DateOnly toDate,
+        CancellationToken ct = default)
+    {
+        await using var conn = await _connectionFactory.OpenConnectionAsync(ct);
+        const string sql = """
+            SELECT id, place_id, valid_date, is_open_today, capacity_override,
+                   special_es, special_en, price_centavos, available_until
+            FROM public.place_daily_updates
+            WHERE place_id = @PlaceId
+              AND valid_date BETWEEN @FromDate AND @ToDate;
+            """;
+        var rows = await conn.QueryAsync<DailySpecial>(
+            new CommandDefinition(sql, new { PlaceId = placeId, FromDate = fromDate, ToDate = toDate }, cancellationToken: ct));
+        return rows.ToDictionary(r => r.ValidDate);
+    }
+
     public async Task<ProducerDraftRecord?> FindDuplicateDailyDraftAsync(
         Guid placeId,
         DateOnly validDate,
@@ -102,7 +121,10 @@ public sealed class ProducerRepository : IProducerRepository
                    source, raw_transcript, status
             FROM public.place_daily_drafts
             WHERE place_id = @PlaceId
-              AND valid_date = @ValidDate
+              AND (
+                (@CheckFields = false AND valid_date >= @ValidDate)
+                OR (@CheckFields = true AND valid_date = @ValidDate)
+              )
               AND status IN ('draft', 'published')
               AND (
                 LOWER(BTRIM(raw_transcript)) = LOWER(BTRIM(@Transcript))

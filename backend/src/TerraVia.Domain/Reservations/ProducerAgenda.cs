@@ -31,7 +31,21 @@ public static class ProducerAgendaFormatter
         IReadOnlyList<ProducerAgendaSlot> slots,
         DailySpecial? todayUpdate)
     {
+        var map = new Dictionary<DateOnly, DailySpecial>();
+        if (todayUpdate is not null)
+            map[todayUpdate.ValidDate] = todayUpdate;
+        return FormatAgenda(place, fromDate, days, slots, map);
+    }
+
+    public static string FormatAgenda(
+        Place place,
+        DateOnly fromDate,
+        int days,
+        IReadOnlyList<ProducerAgendaSlot> slots,
+        IReadOnlyDictionary<DateOnly, DailySpecial> dailyUpdatesByDate)
+    {
         var sb = new StringBuilder();
+        dailyUpdatesByDate.TryGetValue(fromDate, out var todayUpdate);
         var effectiveCap = place.EffectiveMaxCapacity(todayUpdate);
         sb.AppendLine($"📅 Agenda — {place.NameEs} (Aforo: {effectiveCap} pax)");
         sb.AppendLine();
@@ -41,16 +55,17 @@ public static class ProducerAgendaFormatter
         for (var i = 0; i < days; i++)
         {
             var date = fromDate.AddDays(i);
+            dailyUpdatesByDate.TryGetValue(date, out var dayUpdate);
             var dayLabel = i == 0 ? "HOY " : i == 1 ? "MAÑANA " : string.Empty;
             var formattedDate = date.ToString("ddd dd/MM", EsCulture);
             sb.AppendLine($"🔹 {dayLabel}{char.ToUpper(formattedDate[0])}{formattedDate[1..]}:");
 
             if (!grouped.TryGetValue(date, out var daySlots) || daySlots.Count == 0)
             {
-                if (i == 0 && todayUpdate is { IsOpenToday: false })
-                    sb.AppendLine("• 🔒 Cerrado por el resto de hoy.");
+                if (dayUpdate is { IsOpenToday: false })
+                    sb.AppendLine(i == 0 ? "• 🔒 Cerrado por el resto de hoy." : $"• 🔒 Cerrado el {date:dd/MM}.");
                 else
-                    sb.AppendLine($"• Sin reservas registradas ({place.MaxCapacity} cupos libres todo el día).");
+                    sb.AppendLine($"• Sin reservas registradas ({place.EffectiveMaxCapacity(dayUpdate)} cupos libres todo el día).");
             }
             else
             {
@@ -65,10 +80,11 @@ public static class ProducerAgendaFormatter
                 }
             }
 
-            if (i == 0 && todayUpdate is not null && !string.IsNullOrWhiteSpace(todayUpdate.SpecialEs))
+            if (dayUpdate is not null && !string.IsNullOrWhiteSpace(dayUpdate.SpecialEs))
             {
-                var price = todayUpdate.PriceCentavos.HasValue ? $" (Bs {todayUpdate.PriceCentavos.Value / 100m:0.##})" : string.Empty;
-                sb.AppendLine($"🔥 Especial publicado hoy: {todayUpdate.SpecialEs}{price}");
+                var price = dayUpdate.PriceCentavos.HasValue ? $" (Bs {dayUpdate.PriceCentavos.Value / 100m:0.##})" : string.Empty;
+                var label = i == 0 ? "Especial publicado hoy" : $"Especial programado ({date:dd/MM})";
+                sb.AppendLine($"🔥 {label}: {dayUpdate.SpecialEs}{price}");
             }
 
             sb.AppendLine();

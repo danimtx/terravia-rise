@@ -196,6 +196,43 @@ public class RatingsAndTransportStatusTests
         Assert.Single(producerRepo.Drafts);
     }
 
+    [Fact]
+    public async Task CreateProducerUpdateDraftUseCase_AndAgenda_DistinguishTodayVsFutureDate()
+    {
+        var place = new Place(
+            Guid.NewGuid(), "tarija", "don-benigno", "valle_concepcion",
+            "Viñedo Don Benigno", "Don Benigno", "winery", "family", 14, "", "",
+            ["vino"], new LatLng(-21.6932, -64.6551), 3000, 60, AlwaysOpen, true, 123, null, Array.Empty<Guid>());
+
+        var producerRepo = new FakeProducerRepository();
+        var catalogRepo = new FakeCityOnlyCatalogRepository(Tarija);
+        var sat = new DateOnly(2026, 11, 28);
+        var sun = new DateOnly(2026, 11, 29);
+
+        var uc = new CreateProducerUpdateDraftUseCase(producerRepo, catalogRepo, new FixedClock(sat));
+        var tomorrowInterp = new ProducerAssistantInterpretation(
+            "update_daily_status", 2, true, null, "Chancho a la cruz", "Wood-fired pork", 4500, null,
+            "Mañana domingo haré chancho a la cruz", TargetDateOffsetDays: 1);
+
+        var draftOutcome = await uc.ExecuteAsync(place, tomorrowInterp, "telegram_text");
+
+        Assert.Equal(sun, producerRepo.Drafts[0].ValidDate);
+        Assert.Contains("29/11", draftOutcome.PreviewText);
+        Assert.DoesNotContain("HOY", draftOutcome.PreviewText);
+
+        var specialSun = new DailySpecial(Guid.NewGuid(), place.Id, sun, true, null, "Chancho a la cruz", "Wood-fired pork", 4500, null);
+        var updates = new Dictionary<DateOnly, DailySpecial> { [sun] = specialSun };
+
+        // Viewed on Saturday 28/11 -> shows as "Especial programado (29/11)" under MAÑANA
+        var agendaSat = ProducerAgendaFormatter.FormatAgenda(place, sat, 2, Array.Empty<ProducerAgendaSlot>(), updates);
+        Assert.Contains("Especial programado (29/11): Chancho a la cruz", agendaSat);
+        Assert.DoesNotContain("Especial publicado hoy", agendaSat);
+
+        // Viewed on Sunday 29/11 -> automatically shows as "Especial publicado hoy" under HOY
+        var agendaSun = ProducerAgendaFormatter.FormatAgenda(place, sun, 2, Array.Empty<ProducerAgendaSlot>(), updates);
+        Assert.Contains("Especial publicado hoy: Chancho a la cruz", agendaSun);
+    }
+
     private sealed class FixedClock(DateOnly today) : IClock
     {
         public DateTimeOffset UtcNow => new(today.ToDateTime(new TimeOnly(12, 0)), TimeSpan.FromHours(-4));
@@ -214,7 +251,7 @@ public class RatingsAndTransportStatusTests
         {
             var match = Drafts.LastOrDefault(d =>
                 d.PlaceId == placeId &&
-                d.ValidDate == validDate &&
+                (checkStructuredFields ? d.ValidDate == validDate : d.ValidDate >= validDate) &&
                 d.Status is "draft" or "published" &&
                 (string.Equals(d.RawTranscript.Trim(), transcript.Trim(), StringComparison.OrdinalIgnoreCase) ||
                  (checkStructuredFields && d.IsOpenToday == isOpenToday && d.CapacityOverride == capacityOverride &&
@@ -222,6 +259,9 @@ public class RatingsAndTransportStatusTests
                   d.PriceCentavos == priceCentavos && d.AvailableUntil == availableUntil)));
             return Task.FromResult(match);
         }
+
+        public Task<IReadOnlyDictionary<DateOnly, DailySpecial>> GetDailyUpdatesInRangeAsync(Guid placeId, DateOnly fromDate, DateOnly toDate, CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyDictionary<DateOnly, DailySpecial>>(new Dictionary<DateOnly, DailySpecial>());
 
         public Task<Guid> CreateDailyDraftAsync(ProducerDraftRecord draft, CancellationToken ct = default)
         {

@@ -242,7 +242,7 @@ public sealed class TelegramUpdateHandler
                     return;
                 }
 
-                var parsed = await ai.InterpretTextAsync(text, linked, ct);
+                var parsed = await ai.InterpretTextAsync(text, linked, today, ct);
                 await RouteAssistantInterpretationAsync(bot, scope.ServiceProvider, chatId, linked, parsed, "telegram_text", ct);
             }
             catch (Exception ex)
@@ -289,11 +289,16 @@ public sealed class TelegramUpdateHandler
 
             try
             {
+                var clock = scope.ServiceProvider.GetRequiredService<IClock>();
+                var catalogRepo = scope.ServiceProvider.GetRequiredService<ICatalogRepository>();
+                var city = await catalogRepo.GetCityByIdAsync(linked.CityId, ct);
+                var today = clock.TodayInTimezone(city?.Timezone ?? "America/La_Paz");
+
                 using var ms = new MemoryStream();
                 await bot.GetInfoAndDownloadFile(voice.FileId, ms, ct);
                 ms.Position = 0;
 
-                var parsed = await ai.InterpretVoiceOggAsync(ms.ToArray(), linked, ct);
+                var parsed = await ai.InterpretVoiceOggAsync(ms.ToArray(), linked, today, ct);
                 await RouteAssistantInterpretationAsync(bot, scope.ServiceProvider, chatId, linked, parsed, "telegram_voice", ct);
             }
             catch (Exception ex)
@@ -348,15 +353,17 @@ public sealed class TelegramUpdateHandler
     {
         if (existing.Status == "published")
         {
+            var whenLabel = CreateProducerUpdateDraftUseCase.FormatWhenLabel(existing.ValidDate, today);
             await bot.SendMessage(
                 chatId: chatId,
-                text: $"ℹ️ Ya tienes publicada esa misma novedad hoy ({today:dd/MM}) para {place.NameEs}. No se volvió a duplicar en la base de datos.",
+                text: $"ℹ️ Ya tienes publicada esa misma novedad para {whenLabel} en {place.NameEs}. No se volvió a duplicar en la base de datos.",
                 cancellationToken: ct);
             return;
         }
 
         var preview = CreateProducerUpdateDraftUseCase.BuildPreviewText(
             place.NameEs,
+            existing.ValidDate,
             today,
             existing.IsOpenToday,
             existing.CapacityOverride,
