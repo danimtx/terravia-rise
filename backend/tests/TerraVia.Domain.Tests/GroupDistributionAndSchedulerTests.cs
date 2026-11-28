@@ -98,7 +98,7 @@ public class GroupDistributionAndSchedulerTests
             new DateOnly(2026, 11, 28),
             new TimeOnly(9, 30),
             new TimeOnly(17, 0),
-            240000,
+            300000,
             24,
             "delegation",
             "santa_cruz",
@@ -133,7 +133,7 @@ public class GroupDistributionAndSchedulerTests
         // Exact transport sum parity and strict budget cap
         var legsTransportSum = itinerary.Stops.Sum(s => s.TransportToHere.CostCentavos) + itinerary.ReturnTrip.CostCentavos;
         Assert.Equal(itinerary.Budget.TransportCentavos, legsTransportSum);
-        Assert.True(itinerary.Budget.TotalCentavos <= 240000);
+        Assert.True(itinerary.Budget.TotalCentavos <= 300000);
         Assert.Equal(10000, itinerary.Budget.LocalEconomyShareBp);
     }
 

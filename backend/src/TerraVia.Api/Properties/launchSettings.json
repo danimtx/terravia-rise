@@ -1,0 +1,12 @@
+{
+  "profiles": {
+    "TerraVia.Api": {
+      "commandName": "Project",
+      "launchBrowser": true,
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      },
+      "applicationUrl": "https://localhost:58319;http://localhost:58320"
+    }
+  }
+}

@@ -252,14 +252,11 @@ public static class ItineraryScheduler
 
         if (stops.Count == 0)
         {
-            if (sawBudgetExceeded && !sawOpenInWindowButFull)
+            if (sawBudgetExceeded)
                 throw new DomainException(422, ErrorCodes.BudgetInfeasible, "Budget infeasible", "Available routes exceed the specified group budget.");
 
             if (sawOpenInWindowButFull)
                 throw new DomainException(422, ErrorCodes.CapacityUnavailable, "Capacity unavailable", "No establishment or subgroup pair has sufficient free capacity in that time window.");
-
-            if (sawBudgetExceeded)
-                throw new DomainException(422, ErrorCodes.BudgetInfeasible, "Budget infeasible", "Budget is insufficient for minimum transport and activity costs.");
 
             throw new DomainException(422, ErrorCodes.NoCandidates, "No candidates available", "No establishments satisfy opening hours and safe return guarantees in that window.");
         }
