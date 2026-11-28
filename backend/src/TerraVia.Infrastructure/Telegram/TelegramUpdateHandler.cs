@@ -226,8 +226,19 @@ public sealed class TelegramUpdateHandler
                 return;
             }
 
-            var parsed = await ai.InterpretTextAsync(text, linked, ct);
-            await RouteAssistantInterpretationAsync(bot, scope.ServiceProvider, chatId, linked, parsed, "telegram_text", ct);
+            try
+            {
+                var parsed = await ai.InterpretTextAsync(text, linked, ct);
+                await RouteAssistantInterpretationAsync(bot, scope.ServiceProvider, chatId, linked, parsed, "telegram_text", ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Producer assistant failed for text message from chat {ChatId}", chatId);
+                await bot.SendMessage(
+                    chatId: chatId,
+                    text: "⚠️ No pude procesar tu mensaje en este momento. Intenta de nuevo en unos segundos o usa /agenda.",
+                    cancellationToken: ct);
+            }
             return;
         }
 
@@ -262,12 +273,23 @@ public sealed class TelegramUpdateHandler
                 return;
             }
 
-            using var ms = new MemoryStream();
-            await bot.GetInfoAndDownloadFile(voice.FileId, ms, ct);
-            ms.Position = 0;
+            try
+            {
+                using var ms = new MemoryStream();
+                await bot.GetInfoAndDownloadFile(voice.FileId, ms, ct);
+                ms.Position = 0;
 
-            var parsed = await ai.InterpretVoiceOggAsync(ms.ToArray(), linked, ct);
-            await RouteAssistantInterpretationAsync(bot, scope.ServiceProvider, chatId, linked, parsed, "telegram_voice", ct);
+                var parsed = await ai.InterpretVoiceOggAsync(ms.ToArray(), linked, ct);
+                await RouteAssistantInterpretationAsync(bot, scope.ServiceProvider, chatId, linked, parsed, "telegram_voice", ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Producer assistant failed for voice message from chat {ChatId}", chatId);
+                await bot.SendMessage(
+                    chatId: chatId,
+                    text: "⚠️ No pude procesar tu nota de voz en este momento. Intenta de nuevo en unos segundos o envíalo como texto.",
+                    cancellationToken: ct);
+            }
         }
     }
 

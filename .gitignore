@@ -4,7 +4,11 @@
 .vs/
 *.user
 .env
+.env.*
+!.env.example
 backend/.env
+backend/.env.*
+!backend/.env.example
 backend/src/TerraVia.Api/appsettings.json
 **/appsettings.Local.json
 !**/appsettings.example.json

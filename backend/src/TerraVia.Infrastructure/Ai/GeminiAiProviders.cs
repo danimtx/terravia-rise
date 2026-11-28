@@ -112,7 +112,7 @@ public sealed class GeminiItineraryPlanner : IItineraryPlannerAi
         var config = new GenerateContentConfig
         {
             Temperature = 0.2,
-            ThinkingConfig = new ThinkingConfig { ThinkingBudget = 0 },
+            ThinkingConfig = BuildThinkingConfig(opts.Model),
             ResponseMimeType = "application/json",
             ResponseJsonSchema = schema,
             SystemInstruction = new Content
@@ -202,7 +202,7 @@ public sealed class GeminiItineraryPlanner : IItineraryPlannerAi
                 config: new GenerateContentConfig
                 {
                     Temperature = 0.2,
-                    ThinkingConfig = new ThinkingConfig { ThinkingBudget = 0 },
+                    ThinkingConfig = BuildThinkingConfig(_options.Value.Model),
                     ResponseMimeType = "application/json",
                     ResponseJsonSchema = schema
                 },
@@ -270,7 +270,7 @@ public sealed class GeminiItineraryPlanner : IItineraryPlannerAi
             config: new GenerateContentConfig
             {
                 Temperature = 0.4,
-                ThinkingConfig = new ThinkingConfig { ThinkingBudget = 0 },
+                ThinkingConfig = BuildThinkingConfig(opts.Model),
                 ResponseMimeType = "application/json",
                 ResponseJsonSchema = schema
             },
@@ -352,6 +352,11 @@ public sealed class GeminiItineraryPlanner : IItineraryPlannerAi
         },
         required = new[] { "summaryEs", "summaryEn", "stops" }
     };
+
+    internal static ThinkingConfig? BuildThinkingConfig(string model)
+        => model.Contains("2.5", StringComparison.OrdinalIgnoreCase)
+            ? new ThinkingConfig { ThinkingBudget = 0 }
+            : null;
 
     private static string ExtractText(GenerateContentResponse response)
         => response.Candidates?.FirstOrDefault()?.Content?.Parts?.FirstOrDefault(p => !string.IsNullOrWhiteSpace(p.Text))?.Text
@@ -470,7 +475,7 @@ public sealed class GeminiProducerAssistant : IProducerAssistantAi
             config: new GenerateContentConfig
             {
                 Temperature = 0.1,
-                ThinkingConfig = new ThinkingConfig { ThinkingBudget = 0 },
+                ThinkingConfig = GeminiItineraryPlanner.BuildThinkingConfig(_options.Value.Model),
                 ResponseMimeType = "application/json",
                 ResponseJsonSchema = schema
             },
