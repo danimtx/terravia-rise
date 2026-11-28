@@ -1078,10 +1078,25 @@ class _SingleStopCard extends StatelessWidget {
     final name = strings.pick(stop.nameEs, stop.nameEn);
     final reason = strings.pick(stop.reasonEs, stop.reasonEn);
     final accent = categoryAccentColor(stop.category);
+    final isExpired = reservation?.status == 'expired';
+    final isManualRejected = reservation?.status == 'rejected' &&
+        (reservation?.replacedByPlaceId == null ||
+            reservation!.replacedByPlaceId!.isEmpty);
+    final emphasizeSwap = isExpired || isManualRejected;
 
     return Container(
       padding: const EdgeInsets.all(15),
-      decoration: TerraViaTheme.glassCard(radius: 22),
+      decoration: BoxDecoration(
+        color: TerraViaColors.surface,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: emphasizeSwap
+              ? const Color(0xFFFCA5A5)
+              : TerraViaColors.border,
+          width: emphasizeSwap ? 1.5 : 1.0,
+        ),
+        boxShadow: TerraViaTheme.cardShadow,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1218,33 +1233,89 @@ class _SingleStopCard extends StatelessWidget {
               ),
             ],
           ),
+          if (isExpired) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: TerraViaColors.dangerBg,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                strings.expiredActionHint,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: TerraViaColors.dangerText,
+                  height: 1.3,
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 10),
           Wrap(
             spacing: 8,
             runSpacing: 8,
             children: [
-              OutlinedButton.icon(
-                onPressed: isSwapping ? null : onSwap,
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
+              if (emphasizeSwap)
+                ElevatedButton.icon(
+                  onPressed: isSwapping ? null : onSwap,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: TerraViaColors.routeRed,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 9,
+                    ),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  icon: isSwapping
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.swap_horiz_rounded, size: 16),
+                  label: Text(
+                    isOffline
+                        ? strings.swapStopOfflineCta
+                        : strings.swapStopCta,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                )
+              else
+                OutlinedButton.icon(
+                  onPressed: isSwapping ? null : onSwap,
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  icon: isSwapping
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.swap_horiz_rounded, size: 16),
+                  label: Text(
+                    isOffline
+                        ? strings.swapStopOfflineCta
+                        : strings.swapStopCta,
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
                 ),
-                icon: isSwapping
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.swap_horiz_rounded, size: 16),
-                label: Text(
-                  isOffline ? strings.swapStopOfflineCta : strings.swapStopCta,
-                  style: const TextStyle(fontSize: 12.5),
-                ),
-              ),
               if (reservation?.status == 'confirmed')
                 isRated
                     ? SoftPillBadge(

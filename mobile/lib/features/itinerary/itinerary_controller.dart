@@ -56,23 +56,62 @@ class ItineraryState {
   final int? lastEdgeElapsedMs;
   final TerraViaApiException? lastError;
 
+  List<ItineraryReservationSummaryDto> get _reservationsByRecency {
+    if (reservations.length <= 1) return reservations;
+    final indexed = [
+      for (var i = 0; i < reservations.length; i++) (index: i, item: reservations[i]),
+    ];
+    indexed.sort((a, b) {
+      final cmp = b.item.updatedAtDateTime.compareTo(a.item.updatedAtDateTime);
+      if (cmp != 0) return cmp;
+      // Tie-breaker: prefer later entries in the list (most recently added).
+      return b.index.compareTo(a.index);
+    });
+    return [for (final entry in indexed) entry.item];
+  }
+
+  List<ItineraryReservationSummaryDto> get activeStopReservations {
+    final active = itinerary;
+    if (active == null) {
+      return reservations.where((r) => r.status != 'cancelled').toList();
+    }
+    return [
+      for (final stop in active.stops)
+        if (reservationForStop(stop) != null) reservationForStop(stop)!,
+    ];
+  }
+
   bool get hasPendingReservations =>
-      reservations.any((r) => r.status == 'pending');
+      activeStopReservations.any((r) => r.status == 'pending');
 
   bool get allConfirmed =>
-      reservations.isNotEmpty &&
-      reservations.every((r) => r.status == 'confirmed');
+      activeStopReservations.isNotEmpty &&
+      activeStopReservations.every((r) => r.status == 'confirmed') &&
+      replanAlert?.replacementStop == null;
 
+  /// Matches the most recent reservation (`updatedAt` desc) for a stop by
+  /// `(placeId, subgroupLabel)`, then `(stopOrder, placeId)`, then `placeId`.
+  /// Returns `null` if the newest match is `cancelled` so stale cancelled rows
+  /// are never displayed as active.
   ItineraryReservationSummaryDto? reservationForStop(ItineraryStopDto stop) {
-    // Match exact placeId + subgroupLabel first, then placeId.
-    for (final r in reservations) {
+    final ordered = _reservationsByRecency;
+    for (final r in ordered) {
       if (r.placeId == stop.placeId &&
           (r.subgroupLabel ?? '') == (stop.subgroupLabel ?? '')) {
-        return r;
+        return r.status == 'cancelled' ? null : r;
       }
     }
-    for (final r in reservations) {
-      if (r.placeId == stop.placeId) return r;
+    for (final r in ordered) {
+      if (r.stopOrder != null &&
+          r.stopOrder == stop.order &&
+          r.placeId == stop.placeId) {
+        return r.status == 'cancelled' ? null : r;
+      }
+    }
+    for (final r in ordered) {
+      if (r.placeId == stop.placeId) {
+        return r.status == 'cancelled' ? null : r;
+      }
     }
     return null;
   }
@@ -142,8 +181,14 @@ class ItineraryController extends Notifier<ItineraryState> {
 
     _bindRealtimeReservationStream();
 
-    if (cachedItinerary != null &&
-        cachedReservations.any((r) => r.status == 'pending')) {
+    final initialState = ItineraryState(
+      itinerary: cachedItinerary,
+      lastRequest: cachedRequest,
+      reservations: cachedReservations,
+      ratedReservationIds: ratedIds,
+    );
+
+    if (cachedItinerary != null && initialState.hasPendingReservations) {
       Future.microtask(() => _startLiveTracking(cachedItinerary.itineraryId));
     }
 
@@ -152,12 +197,7 @@ class ItineraryController extends Notifier<ItineraryState> {
       _reservationSub?.cancel();
     });
 
-    return ItineraryState(
-      itinerary: cachedItinerary,
-      lastRequest: cachedRequest,
-      reservations: cachedReservations,
-      ratedReservationIds: ratedIds,
-    );
+    return initialState;
   }
 
   void _bindRealtimeReservationStream() {
@@ -300,7 +340,11 @@ class ItineraryController extends Notifier<ItineraryState> {
         isConfirmingAll: false,
       );
 
-      await _startLiveTracking(active.itineraryId);
+      // Hydrate exact server-issued expiresAt timestamps when available.
+      await _refreshReservationsBestEffort(active.itineraryId);
+      if (state.hasPendingReservations) {
+        await _startLiveTracking(active.itineraryId);
+      }
       return true;
     } on TerraViaApiException catch (e) {
       state = state.copyWith(isConfirmingAll: false, lastError: e);
@@ -353,7 +397,9 @@ class ItineraryController extends Notifier<ItineraryState> {
         isNotifyingReplacement: false,
         clearReplanAlert: true,
       );
-      await _startLiveTracking(active.itineraryId);
+      if (state.hasPendingReservations) {
+        await _startLiveTracking(active.itineraryId);
+      }
       return true;
     } on TerraViaApiException catch (e) {
       state = state.copyWith(isNotifyingReplacement: false, lastError: e);
@@ -373,6 +419,11 @@ class ItineraryController extends Notifier<ItineraryState> {
     if (active == null) return false;
 
     final isOffline = ref.read(appSettingsProvider).isOffline;
+    final existingReservation = state.reservationForStop(stop);
+    final reason =
+        existingReservation?.status == 'expired' ? 'expired' : 'manual_change';
+    final hasSentReservations = state.reservations.isNotEmpty;
+
     state = state.copyWith(swappingPlaceId: stop.placeId, clearError: true);
 
     if (!isOffline) {
@@ -383,22 +434,134 @@ class ItineraryController extends Notifier<ItineraryState> {
           ReplanStopRequest(
             rejectedPlaceId: stop.placeId,
             subgroupLabel: stop.subgroupLabel,
-            reason: 'manual_change',
-            autoDispatchNotification: false,
+            reason: reason,
+            autoDispatchNotification: hasSentReservations,
           ),
         );
         await ref
             .read(localCacheStoreProvider)
             .saveActiveItinerary(replanned.updatedItinerary);
 
-        ItineraryStopDto? newStop;
-        for (final s in replanned.updatedItinerary.stops) {
-          if (s.placeId == replanned.replacementPlaceId) {
-            newStop = s;
-            break;
-          }
+        final newStop = _findStopByPlace(
+          replanned.updatedItinerary.stops,
+          replanned.replacementPlaceId,
+          subgroupLabel: replanned.subgroupLabel,
+        );
+
+        final nowUtc = DateTime.now().toUtc();
+        var nextReservations = List<ItineraryReservationSummaryDto>.from(
+          state.reservations,
+        );
+
+        // Reflect backend cancellation of the replaced stop's previous active reservation locally.
+        if (existingReservation != null &&
+            (existingReservation.status == 'pending' ||
+                existingReservation.status == 'confirmed')) {
+          nextReservations = [
+            for (final r in nextReservations)
+              if (r.reservationId == existingReservation.reservationId)
+                ItineraryReservationSummaryDto(
+                  reservationId: r.reservationId,
+                  stopOrder: r.stopOrder,
+                  placeId: r.placeId,
+                  subgroupLabel: r.subgroupLabel,
+                  partySize: r.partySize,
+                  arrivalTime: r.arrivalTime,
+                  departureTime: r.departureTime,
+                  status: 'cancelled',
+                  replacedByPlaceId: replanned.replacementPlaceId,
+                  updatedAt: nowUtc.toIso8601String(),
+                )
+              else
+                r,
+          ];
         }
 
+        if (replanned.newReservationId != null &&
+            replanned.newReservationId!.isNotEmpty &&
+            newStop != null) {
+          // Backend already dispatched the Telegram request to the new host.
+          nextReservations = [
+            for (final r in nextReservations)
+              if (r.reservationId != replanned.newReservationId) r,
+            ItineraryReservationSummaryDto(
+              reservationId: replanned.newReservationId!,
+              stopOrder: newStop.order,
+              placeId: newStop.placeId,
+              subgroupLabel: newStop.subgroupLabel,
+              partySize: newStop.assignedPartySize,
+              arrivalTime: newStop.arrivalTime,
+              departureTime: newStop.departureTime,
+              status: 'pending',
+              updatedAt: nowUtc.toIso8601String(),
+              expiresAt: nowUtc.add(const Duration(minutes: 15)),
+            ),
+          ];
+          await ref
+              .read(localCacheStoreProvider)
+              .saveActiveReservations(nextReservations);
+
+          state = state.copyWith(
+            itinerary: replanned.updatedItinerary,
+            reservations: nextReservations,
+            clearSwappingPlaceId: true,
+            clearBaseline: true,
+            recalculatedOfflineEdge: false,
+            replanAlert: ReplanAlertInfo(
+              bannerEs: replanned.bannerEs,
+              bannerEn: replanned.bannerEn,
+            ),
+          );
+
+          await _refreshReservationsBestEffort(active.itineraryId);
+          if (state.hasPendingReservations) {
+            await _startLiveTracking(active.itineraryId);
+          }
+          return true;
+        }
+
+        if (hasSentReservations) {
+          await ref
+              .read(localCacheStoreProvider)
+              .saveActiveReservations(nextReservations);
+          state = state.copyWith(
+            itinerary: replanned.updatedItinerary,
+            reservations: nextReservations,
+            clearSwappingPlaceId: true,
+            clearBaseline: true,
+            recalculatedOfflineEdge: false,
+          );
+          await _refreshReservationsBestEffort(active.itineraryId);
+
+          final catalog = ref.read(catalogProvider).catalog ??
+              ref.read(localCacheStoreProvider).getCatalog(active.cityId);
+          final catalogPlace =
+              newStop != null ? catalog?.placeById(newStop.placeId) : null;
+          final acceptsReservations = catalogPlace?.acceptsReservations ?? true;
+          final alreadyHasReservation =
+              newStop != null && state.reservationForStop(newStop) != null;
+
+          state = state.copyWith(
+            replanAlert: ReplanAlertInfo(
+              bannerEs: replanned.bannerEs,
+              bannerEn: replanned.bannerEn,
+              replacementStop: (newStop != null &&
+                      acceptsReservations &&
+                      !alreadyHasReservation)
+                  ? newStop
+                  : null,
+            ),
+          );
+          if (state.hasPendingReservations) {
+            await _startLiveTracking(active.itineraryId);
+          } else {
+            _pollingTimer?.cancel();
+            _pollingTimer = null;
+          }
+          return true;
+        }
+
+        // Unconfirmed itinerary (`autoDispatchNotification: false`).
         state = state.copyWith(
           itinerary: replanned.updatedItinerary,
           clearSwappingPlaceId: true,
@@ -407,11 +570,16 @@ class ItineraryController extends Notifier<ItineraryState> {
           replanAlert: ReplanAlertInfo(
             bannerEs: replanned.bannerEs,
             bannerEn: replanned.bannerEn,
-            replacementStop: newStop,
           ),
         );
         return true;
       } on TerraViaApiException catch (e) {
+        if (e.code == 'STOP_NOT_IN_ITINERARY' || e.statusCode == 404) {
+          final synced = await _syncItineraryAfterStaleStop(active.itineraryId);
+          if (synced) return true;
+          state = state.copyWith(clearSwappingPlaceId: true, lastError: e);
+          return false;
+        }
         if (!e.isNetworkError) {
           state = state.copyWith(clearSwappingPlaceId: true, lastError: e);
           return false;
@@ -540,6 +708,84 @@ class ItineraryController extends Notifier<ItineraryState> {
     ref.read(realtimeServiceProvider).unsubscribeItineraryReservations();
   }
 
+  ItineraryStopDto? _findStopByPlace(
+    List<ItineraryStopDto> stops,
+    String placeId, {
+    String? subgroupLabel,
+  }) {
+    for (final s in stops) {
+      if (s.placeId == placeId &&
+          (s.subgroupLabel ?? '') == (subgroupLabel ?? '')) {
+        return s;
+      }
+    }
+    for (final s in stops) {
+      if (s.placeId == placeId) return s;
+    }
+    return null;
+  }
+
+  /// Best-effort refresh of `/api/v1/itineraries/{id}/reservations` to hydrate
+  /// exact server-calculated `expiresAt` timestamps and cancelled states.
+  Future<void> _refreshReservationsBestEffort(String itineraryId) async {
+    try {
+      final api = ref.read(terraViaApiClientProvider);
+      final res = await api.getItineraryReservations(itineraryId);
+      if (state.itinerary?.itineraryId != itineraryId) return;
+      await ref
+          .read(localCacheStoreProvider)
+          .saveActiveReservations(res.reservations);
+      state = state.copyWith(reservations: res.reservations);
+    } catch (_) {
+      // Keep local optimistic state when offline or transient error occurs.
+    }
+  }
+
+  /// Recovers cleanly when `/replan-stop` returns `404 STOP_NOT_IN_ITINERARY`
+  /// (typically because an automatic server replan already updated the stop).
+  Future<bool> _syncItineraryAfterStaleStop(String itineraryId) async {
+    try {
+      final api = ref.read(terraViaApiClientProvider);
+      final refreshed = await api.getItinerary(itineraryId);
+      await ref.read(localCacheStoreProvider).saveActiveItinerary(refreshed);
+
+      var latestReservations = state.reservations;
+      try {
+        final res = await api.getItineraryReservations(itineraryId);
+        latestReservations = res.reservations;
+        await ref
+            .read(localCacheStoreProvider)
+            .saveActiveReservations(latestReservations);
+      } catch (_) {
+        // Proceed with itinerary update even if reservations refresh fails.
+      }
+
+      state = state.copyWith(
+        itinerary: refreshed,
+        reservations: latestReservations,
+        clearSwappingPlaceId: true,
+        clearError: true,
+        clearBaseline: true,
+        recalculatedOfflineEdge: false,
+        replanAlert: ReplanAlertInfo(
+          bannerEs: refreshed.lastReplanBannerEs ??
+              'El recorrido ya se actualizó automáticamente con la última parada.',
+          bannerEn: refreshed.lastReplanBannerEn ??
+              'The itinerary was automatically synced with the latest stop.',
+        ),
+      );
+      if (state.hasPendingReservations) {
+        await _startLiveTracking(itineraryId);
+      } else {
+        _pollingTimer?.cancel();
+        _pollingTimer = null;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> _pollReservations(String itineraryId) async {
     final active = state.itinerary;
     if (active == null || active.itineraryId != itineraryId) {
@@ -559,30 +805,36 @@ class ItineraryController extends Notifier<ItineraryState> {
           .read(localCacheStoreProvider)
           .saveActiveReservations(res.reservations);
 
-      final hadRejectedWithReplacement = res.reservations.any(
-        (r) =>
-            r.status == 'rejected' &&
-            r.replacedByPlaceId != null &&
-            r.replacedByPlaceId!.isNotEmpty,
-      );
-      final hadRejectedWithoutReplacement = res.reservations.any(
-        (r) =>
-            r.status == 'rejected' &&
-            (r.replacedByPlaceId == null || r.replacedByPlaceId!.isEmpty),
-      );
-
       state = state.copyWith(reservations: res.reservations);
 
-      if (res.replanCount > active.replanCount || hadRejectedWithReplacement) {
-        final rejected = res.reservations.firstWhere(
-          (r) => r.status == 'rejected' && r.replacedByPlaceId != null,
-          orElse: () => res.reservations.first,
-        );
+      final currentPlaceIds = active.stops.map((s) => s.placeId).toSet();
+      ItineraryReservationSummaryDto? unappliedRejectedReplacement;
+      for (final r in res.reservations) {
+        if (r.status == 'rejected' &&
+            r.replacedByPlaceId != null &&
+            r.replacedByPlaceId!.isNotEmpty &&
+            (!currentPlaceIds.contains(r.replacedByPlaceId) ||
+                currentPlaceIds.contains(r.placeId))) {
+          unappliedRejectedReplacement = r;
+          break;
+        }
+      }
+
+      final hasActiveRejectedWithoutReplacement = active.stops.any((stop) {
+        final r = state.reservationForStop(stop);
+        return r != null &&
+            r.status == 'rejected' &&
+            (r.replacedByPlaceId == null || r.replacedByPlaceId!.isEmpty);
+      });
+
+      if (res.replanCount > active.replanCount ||
+          unappliedRejectedReplacement != null) {
         await _reloadReplannedItinerary(
           itineraryId,
-          replacedByPlaceId: rejected.replacedByPlaceId,
+          replacedByPlaceId: unappliedRejectedReplacement?.replacedByPlaceId,
         );
-      } else if (hadRejectedWithoutReplacement && state.replanAlert == null) {
+      } else if (hasActiveRejectedWithoutReplacement &&
+          state.replanAlert == null) {
         state = state.copyWith(
           replanAlert: const ReplanAlertInfo(
             bannerEs:
@@ -635,6 +887,10 @@ class ItineraryController extends Notifier<ItineraryState> {
           ),
         );
       }
+    } else if (incoming.status == 'pending' && _pollingTimer == null) {
+      _pollingTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+        _pollReservations(active.itineraryId);
+      });
     }
 
     if (!state.hasPendingReservations) {
@@ -654,15 +910,9 @@ class ItineraryController extends Notifier<ItineraryState> {
       final refreshed = await api.getItinerary(itineraryId);
       await ref.read(localCacheStoreProvider).saveActiveItinerary(refreshed);
 
-      ItineraryStopDto? newStop;
-      if (replacedByPlaceId != null) {
-        for (final s in refreshed.stops) {
-          if (s.placeId == replacedByPlaceId) {
-            newStop = s;
-            break;
-          }
-        }
-      }
+      final newStop = replacedByPlaceId != null
+          ? _findStopByPlace(refreshed.stops, replacedByPlaceId)
+          : null;
 
       state = state.copyWith(
         itinerary: refreshed,

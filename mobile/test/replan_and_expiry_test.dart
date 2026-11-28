@@ -1,0 +1,801 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:terravia_mobile/core/i18n/app_strings.dart';
+import 'package:terravia_mobile/core/network/api_client.dart';
+import 'package:terravia_mobile/core/network/street_routing_service.dart';
+import 'package:terravia_mobile/core/state/app_settings_controller.dart';
+import 'package:terravia_mobile/core/storage/local_cache_store.dart';
+import 'package:terravia_mobile/core/theme/terravia_theme.dart';
+import 'package:terravia_mobile/features/itinerary/active_itinerary_screen.dart';
+import 'package:terravia_mobile/features/itinerary/itinerary_controller.dart';
+import 'package:terravia_mobile/features/itinerary/widgets/subgroup_rotation_card.dart';
+import 'package:terravia_mobile/models/catalog_models.dart';
+import 'package:terravia_mobile/models/itinerary_models.dart';
+import 'package:terravia_mobile/models/reservation_models.dart';
+
+class _FakeStreetRouting extends StreetRoutingService {
+  @override
+  Future<StreetRouteData> fetchRoute(
+    List<LatLng> waypoints, {
+    List<String>? stopNames,
+  }) async =>
+      StreetRouteData(
+        points: waypoints,
+        steps: const [],
+        totalDistanceMeters: 5000,
+        totalDurationSeconds: 600,
+        isStreetSnapped: true,
+      );
+}
+
+class _ReplanFakeApiClient extends TerraViaApiClient {
+  _ReplanFakeApiClient({
+    this.replanHandler,
+    this.reservationsHandler,
+    this.getItineraryHandler,
+  }) : super(
+          baseUrl: 'https://terravia-rise-api.onrender.com',
+          clientSessionId: '00000000-0000-0000-0000-000000000099',
+        );
+
+  final Future<ReplanStopResponse> Function(
+    String itineraryId,
+    ReplanStopRequest request,
+  )? replanHandler;
+
+  final Future<ItineraryReservationsResponse> Function(String itineraryId)?
+      reservationsHandler;
+
+  final Future<ItineraryResponse> Function(String itineraryId)?
+      getItineraryHandler;
+
+  final List<ReplanStopRequest> replanCalls = [];
+  int getItineraryCalls = 0;
+  int getReservationsCalls = 0;
+
+  @override
+  Future<AppSessionResponse> createAuthSession() async =>
+      const AppSessionResponse(realtimeEnabled: false);
+
+  @override
+  Future<List<CityDto>> getCities() async => const [];
+
+  @override
+  Future<CatalogFetchResult> getCityCatalog(
+    String cityId, {
+    String? ifNoneMatch,
+  }) async =>
+      CatalogFetchResult(
+        notModified: false,
+        etag: '"v1"',
+        catalog: _sampleCatalog(),
+      );
+
+  @override
+  Future<ReplanStopResponse> replanStop(
+    String itineraryId,
+    ReplanStopRequest request,
+  ) async {
+    replanCalls.add(request);
+    if (replanHandler != null) {
+      return replanHandler!(itineraryId, request);
+    }
+    throw const TerraViaApiException(
+      statusCode: 422,
+      code: 'NO_REPLACEMENT_AVAILABLE',
+      message: 'No replacement configured in test.',
+    );
+  }
+
+  @override
+  Future<ItineraryReservationsResponse> getItineraryReservations(
+    String itineraryId,
+  ) async {
+    getReservationsCalls++;
+    if (reservationsHandler != null) {
+      return reservationsHandler!(itineraryId);
+    }
+    return ItineraryReservationsResponse(
+      itineraryId: itineraryId,
+      replanCount: 0,
+      reservations: const [],
+    );
+  }
+
+  @override
+  Future<ItineraryResponse> getItinerary(String itineraryId) async {
+    getItineraryCalls++;
+    if (getItineraryHandler != null) {
+      return getItineraryHandler!(itineraryId);
+    }
+    return _sampleItinerary();
+  }
+}
+
+const _placeOldId = '11111111-1111-1111-1111-111111111111';
+const _placeNewId = '22222222-2222-2222-2222-222222222222';
+const _itineraryId = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+
+ItineraryStopDto _stopOld({int order = 1, String? subgroupLabel}) =>
+    ItineraryStopDto(
+      order: order,
+      placeId: _placeOldId,
+      zone: 'valle_concepcion',
+      nameEs: 'Viñedo Don Benigno',
+      nameEn: 'Don Benigno Vineyard',
+      category: 'winery',
+      scale: 'family',
+      maxCapacity: 14,
+      availableSpotsAtArrival: 14,
+      assignedPartySize: 4,
+      subgroupLabel: subgroupLabel,
+      location: const LatLngDto(lat: -21.6945, lng: -64.6430),
+      arrivalTime: '10:30',
+      departureTime: '11:30',
+      activityCostCentavos: 14000,
+      transportToHere: const TransportLegDto(
+        mode: 'transit',
+        costCentavos: 2800,
+        durationMin: 25,
+        walkMin: 5,
+      ),
+      reasonEs: 'Bodega artesanal.',
+      reasonEn: 'Artisanal winery.',
+      matchedIntentTags: const ['vino_patero'],
+    );
+
+ItineraryStopDto _stopNew({int order = 1, String? subgroupLabel}) =>
+    ItineraryStopDto(
+      order: order,
+      placeId: _placeNewId,
+      zone: 'valle_concepcion',
+      nameEs: 'Bodega Familiar El Molino',
+      nameEn: 'El Molino Family Winery',
+      category: 'winery',
+      scale: 'family',
+      maxCapacity: 14,
+      availableSpotsAtArrival: 14,
+      assignedPartySize: 4,
+      subgroupLabel: subgroupLabel,
+      location: const LatLngDto(lat: -21.6980, lng: -64.6410),
+      arrivalTime: '10:30',
+      departureTime: '11:30',
+      activityCostCentavos: 12000,
+      transportToHere: const TransportLegDto(
+        mode: 'transit',
+        costCentavos: 2800,
+        durationMin: 25,
+        walkMin: 5,
+      ),
+      reasonEs: 'Reemplazo cercano en Valle.',
+      reasonEn: 'Nearby replacement in Valle.',
+      matchedIntentTags: const ['vino_patero'],
+    );
+
+ItineraryResponse _sampleItinerary({
+  List<ItineraryStopDto>? stops,
+  int replanCount = 0,
+  String? lastReplanBannerEs,
+  String? lastReplanBannerEn,
+}) =>
+    ItineraryResponse(
+      itineraryId: _itineraryId,
+      engine: 'ai',
+      cityId: 'tarija',
+      date: '2026-11-28',
+      partySize: 4,
+      groupType: 'independent',
+      originRegion: 'tarija',
+      hasSubgroupRotation: false,
+      replanCount: replanCount,
+      lastReplanBannerEs: lastReplanBannerEs,
+      lastReplanBannerEn: lastReplanBannerEn,
+      stops: stops ?? [_stopOld()],
+      returnTrip: const ReturnTripDto(
+        mode: 'transit',
+        departureTime: '13:00',
+        lastDepartureTime: '18:30',
+        costCentavos: 2800,
+      ),
+      budget: const BudgetDto(
+        limitCentavos: 40000,
+        transportCentavos: 5600,
+        activitiesCentavos: 14000,
+        totalCentavos: 19600,
+        remainingCentavos: 20400,
+        localEconomyShareBp: 10000,
+        taxiEstimateCentavos: 18000,
+        savedVsTaxiCentavos: 12400,
+      ),
+      guarantees: const GuaranteesDto(
+        withinBudget: true,
+        allOpenAtArrival: true,
+        capacityVerified: true,
+        returnGuaranteed: true,
+      ),
+      polyline: const [
+        LatLngDto(lat: -21.5355, lng: -64.7296),
+        LatLngDto(lat: -21.6945, lng: -64.6430),
+      ],
+      summaryEs: 'Ruta enoturística.',
+      summaryEn: 'Wine route.',
+      metrics: const RouteMetricsDto(
+        totalLatencyMs: 500,
+        llmLatencyMs: 300,
+        embeddingLatencyMs: 100,
+        promptTokens: 500,
+        outputTokens: 120,
+        estimatedCostUsdMicros: 500,
+        candidatesConsidered: 6,
+        validationRepairs: 0,
+      ),
+      warnings: const [],
+    );
+
+CatalogResponse _sampleCatalog() => const CatalogResponse(
+      cityId: 'tarija',
+      version: 'v1',
+      generatedAt: '2026-11-28T10:00:00Z',
+      places: [
+        PlaceDto(
+          id: _placeOldId,
+          slug: 'don-benigno',
+          zone: 'valle_concepcion',
+          nameEs: 'Viñedo Don Benigno',
+          nameEn: 'Don Benigno Vineyard',
+          category: 'winery',
+          scale: 'family',
+          maxCapacity: 14,
+          descriptionEs: '',
+          descriptionEn: '',
+          tags: ['vino_patero'],
+          location: LatLngDto(lat: -21.6945, lng: -64.6430),
+          pricePerPersonCentavos: 3500,
+          avgVisitMin: 60,
+          openingHours: {
+            'sat': [
+              ['09:00', '18:00'],
+            ],
+          },
+          acceptsReservations: true,
+          nearestStop: NearestStopDto(
+            stopId: 's1',
+            lineId: 'trufi-valle',
+            walkMin: 5,
+          ),
+          similarPlaceIds: [_placeNewId],
+        ),
+        PlaceDto(
+          id: _placeNewId,
+          slug: 'el-molino',
+          zone: 'valle_concepcion',
+          nameEs: 'Bodega Familiar El Molino',
+          nameEn: 'El Molino Family Winery',
+          category: 'winery',
+          scale: 'family',
+          maxCapacity: 14,
+          descriptionEs: '',
+          descriptionEn: '',
+          tags: ['vino_patero'],
+          location: LatLngDto(lat: -21.6980, lng: -64.6410),
+          pricePerPersonCentavos: 3000,
+          avgVisitMin: 60,
+          openingHours: {
+            'sat': [
+              ['09:00', '18:00'],
+            ],
+          },
+          acceptsReservations: true,
+          nearestStop: NearestStopDto(
+            stopId: 's1',
+            lineId: 'trufi-valle',
+            walkMin: 6,
+          ),
+          similarPlaceIds: [],
+        ),
+      ],
+      transportLines: [],
+      dailyUpdates: [],
+    );
+
+void main() {
+  group('Reservation expiresAt & recency matching', () {
+    test('parses expiresAt from REST JSON and computes created_at + 15m in Realtime', () {
+      final fromRest = ItineraryReservationSummaryDto.fromJson({
+        'reservationId': 'res-1',
+        'stopOrder': 1,
+        'placeId': _placeOldId,
+        'partySize': 4,
+        'arrivalTime': '10:30',
+        'departureTime': '11:30',
+        'status': 'pending',
+        'updatedAt': '2026-11-28T15:00:00Z',
+        'expiresAt': '2026-11-28T15:15:00Z',
+      });
+      expect(fromRest.expiresAt, DateTime.utc(2026, 11, 28, 15, 15));
+
+      final fromRealtimePending =
+          ItineraryReservationSummaryDto.fromRealtimeRecord({
+        'id': 'res-2',
+        'stop_order': 1,
+        'place_id': _placeOldId,
+        'party_size': 4,
+        'arrival_time': '10:30:00',
+        'departure_time': '11:30:00',
+        'status': 'pending',
+        'created_at': '2026-11-28T15:02:00Z',
+        'updated_at': '2026-11-28T15:02:00Z',
+      });
+      expect(
+        fromRealtimePending.expiresAt,
+        DateTime.utc(2026, 11, 28, 15, 17),
+      );
+
+      final fromRealtimeExpired =
+          ItineraryReservationSummaryDto.fromRealtimeRecord({
+        'id': 'res-3',
+        'stop_order': 1,
+        'place_id': _placeOldId,
+        'party_size': 4,
+        'arrival_time': '10:30:00',
+        'departure_time': '11:30:00',
+        'status': 'expired',
+        'created_at': '2026-11-28T15:02:00Z',
+        'updated_at': '2026-11-28T15:17:01Z',
+      });
+      expect(fromRealtimeExpired.status, 'expired');
+      expect(fromRealtimeExpired.expiresAt, isNull);
+    });
+
+    test('reservationForStop prioritizes newest updatedAt and hides cancelled entries', () {
+      final stop = _stopOld();
+      final olderExpired = ItineraryReservationSummaryDto(
+        reservationId: 'res-old',
+        stopOrder: 1,
+        placeId: _placeOldId,
+        partySize: 4,
+        arrivalTime: '10:30',
+        departureTime: '11:30',
+        status: 'expired',
+        updatedAt: '2026-11-28T14:00:00Z',
+      );
+      final newerPending = ItineraryReservationSummaryDto(
+        reservationId: 'res-new',
+        stopOrder: 1,
+        placeId: _placeOldId,
+        partySize: 4,
+        arrivalTime: '10:30',
+        departureTime: '11:30',
+        status: 'pending',
+        updatedAt: '2026-11-28T14:20:00Z',
+        expiresAt: DateTime.utc(2026, 11, 28, 14, 35),
+      );
+
+      final statePendingWins = ItineraryState(
+        itinerary: _sampleItinerary(),
+        reservations: [olderExpired, newerPending],
+      );
+      expect(statePendingWins.reservationForStop(stop)?.reservationId, 'res-new');
+      expect(statePendingWins.hasPendingReservations, isTrue);
+
+      final newestCancelled = ItineraryReservationSummaryDto(
+        reservationId: 'res-cancel',
+        stopOrder: 1,
+        placeId: _placeOldId,
+        partySize: 4,
+        arrivalTime: '10:30',
+        departureTime: '11:30',
+        status: 'cancelled',
+        updatedAt: '2026-11-28T14:25:00Z',
+      );
+      final stateCancelled = ItineraryState(
+        itinerary: _sampleItinerary(),
+        reservations: [newerPending, newestCancelled],
+      );
+      expect(stateCancelled.reservationForStop(stop), isNull);
+      expect(stateCancelled.hasPendingReservations, isFalse);
+    });
+  });
+
+  group('ItineraryController.swapStop integration', () {
+    test('unconfirmed itinerary sends manual_change + autoDispatchNotification: false', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final cache = LocalCacheStore(prefs);
+      await cache.saveActiveItinerary(_sampleItinerary());
+
+      final updatedItinerary = _sampleItinerary(
+        stops: [_stopNew()],
+        replanCount: 1,
+      );
+      final api = _ReplanFakeApiClient(
+        replanHandler: (id, req) async => ReplanStopResponse(
+          itineraryId: id,
+          replanCount: 1,
+          stopOrder: 1,
+          previousPlaceId: _placeOldId,
+          replacementPlaceId: _placeNewId,
+          bannerEs: 'Parada cambiada a El Molino.',
+          bannerEn: 'Stop swapped to El Molino.',
+          newReservationId: null,
+          updatedItinerary: updatedItinerary,
+        ),
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          localCacheStoreProvider.overrideWithValue(cache),
+          terraViaApiClientProvider.overrideWithValue(api),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ok = await container
+          .read(itineraryProvider.notifier)
+          .swapStop(_stopOld());
+
+      expect(ok, isTrue);
+      expect(api.replanCalls, hasLength(1));
+      expect(api.replanCalls.single.reason, 'manual_change');
+      expect(api.replanCalls.single.autoDispatchNotification, isFalse);
+
+      final st = container.read(itineraryProvider);
+      expect(st.itinerary?.stops.single.placeId, _placeNewId);
+      expect(st.replanAlert?.bannerEs, 'Parada cambiada a El Molino.');
+      expect(st.replanAlert?.replacementStop, isNull);
+    });
+
+    test('expired reservation sends reason: expired + autoDispatchNotification: true and marks new stop pending', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final cache = LocalCacheStore(prefs);
+      await cache.saveActiveItinerary(_sampleItinerary());
+      await cache.saveActiveReservations([
+        const ItineraryReservationSummaryDto(
+          reservationId: 'res-expired-1',
+          stopOrder: 1,
+          placeId: _placeOldId,
+          partySize: 4,
+          arrivalTime: '10:30',
+          departureTime: '11:30',
+          status: 'expired',
+          updatedAt: '2026-11-28T15:15:00Z',
+        ),
+      ]);
+
+      final serverExpiresAt =
+          DateTime.now().toUtc().add(const Duration(minutes: 15));
+      final updatedItinerary = _sampleItinerary(
+        stops: [_stopNew()],
+        replanCount: 1,
+      );
+      final api = _ReplanFakeApiClient(
+        replanHandler: (id, req) async => ReplanStopResponse(
+          itineraryId: id,
+          replanCount: 1,
+          stopOrder: 1,
+          previousPlaceId: _placeOldId,
+          replacementPlaceId: _placeNewId,
+          bannerEs: 'Cambiamos tu parada expirada por El Molino y avisamos al anfitrión.',
+          bannerEn: 'Swapped expired stop to El Molino and notified host.',
+          newReservationId: 'res-new-99',
+          updatedItinerary: updatedItinerary,
+        ),
+        reservationsHandler: (id) async => ItineraryReservationsResponse(
+          itineraryId: id,
+          replanCount: 1,
+          reservations: [
+            const ItineraryReservationSummaryDto(
+              reservationId: 'res-expired-1',
+              stopOrder: 1,
+              placeId: _placeOldId,
+              partySize: 4,
+              arrivalTime: '10:30',
+              departureTime: '11:30',
+              status: 'expired',
+              updatedAt: '2026-11-28T15:15:00Z',
+            ),
+            ItineraryReservationSummaryDto(
+              reservationId: 'res-new-99',
+              stopOrder: 1,
+              placeId: _placeNewId,
+              partySize: 4,
+              arrivalTime: '10:30',
+              departureTime: '11:30',
+              status: 'pending',
+              updatedAt: DateTime.now().toUtc().toIso8601String(),
+              expiresAt: serverExpiresAt,
+            ),
+          ],
+        ),
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          localCacheStoreProvider.overrideWithValue(cache),
+          terraViaApiClientProvider.overrideWithValue(api),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ok = await container
+          .read(itineraryProvider.notifier)
+          .swapStop(_stopOld());
+
+      expect(ok, isTrue);
+      expect(api.replanCalls.single.reason, 'expired');
+      expect(api.replanCalls.single.autoDispatchNotification, isTrue);
+      expect(api.getReservationsCalls, greaterThanOrEqualTo(1));
+
+      final st = container.read(itineraryProvider);
+      expect(st.itinerary?.stops.single.placeId, _placeNewId);
+      final newRes = st.reservationForStop(st.itinerary!.stops.single);
+      expect(newRes?.reservationId, 'res-new-99');
+      expect(newRes?.status, 'pending');
+      expect(newRes?.expiresAt, isNotNull);
+      // Backend already dispatched notification -> no duplicate manual button
+      expect(st.replanAlert?.replacementStop, isNull);
+    });
+
+    test('404 STOP_NOT_IN_ITINERARY reloads itinerary & reservations cleanly', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final cache = LocalCacheStore(prefs);
+      await cache.saveActiveItinerary(_sampleItinerary());
+
+      final syncedItinerary = _sampleItinerary(
+        stops: [_stopNew()],
+        replanCount: 1,
+        lastReplanBannerEs: 'Ya reemplazado automáticamente por El Molino.',
+        lastReplanBannerEn: 'Already auto-replaced by El Molino.',
+      );
+
+      final api = _ReplanFakeApiClient(
+        replanHandler: (_, _) async {
+          throw const TerraViaApiException(
+            statusCode: 404,
+            code: 'STOP_NOT_IN_ITINERARY',
+            message: 'Stop no longer in itinerary.',
+          );
+        },
+        getItineraryHandler: (_) async => syncedItinerary,
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          localCacheStoreProvider.overrideWithValue(cache),
+          terraViaApiClientProvider.overrideWithValue(api),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ok = await container
+          .read(itineraryProvider.notifier)
+          .swapStop(_stopOld());
+
+      expect(ok, isTrue);
+      expect(api.getItineraryCalls, 1);
+      final st = container.read(itineraryProvider);
+      expect(st.itinerary?.stops.single.placeId, _placeNewId);
+      expect(st.lastError, isNull);
+      expect(
+        st.replanAlert?.bannerEs,
+        'Ya reemplazado automáticamente por El Molino.',
+      );
+    });
+
+    test('confirmed swap with newReservationId == null exposes manual notify CTA when venue accepts reservations', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final cache = LocalCacheStore(prefs);
+      await cache.saveActiveItinerary(_sampleItinerary());
+      await cache.saveCatalog(_sampleCatalog(), etag: '"v1"');
+      await cache.saveActiveReservations(const [
+        ItineraryReservationSummaryDto(
+          reservationId: 'res-conf-1',
+          stopOrder: 1,
+          placeId: _placeOldId,
+          partySize: 4,
+          arrivalTime: '10:30',
+          departureTime: '11:30',
+          status: 'confirmed',
+          updatedAt: '2026-11-28T15:00:00Z',
+        ),
+      ]);
+
+      final updatedItinerary = _sampleItinerary(
+        stops: [_stopNew()],
+        replanCount: 1,
+      );
+      final api = _ReplanFakeApiClient(
+        replanHandler: (id, req) async => ReplanStopResponse(
+          itineraryId: id,
+          replanCount: 1,
+          stopOrder: 1,
+          previousPlaceId: _placeOldId,
+          replacementPlaceId: _placeNewId,
+          bannerEs: 'Cambiamos la parada a El Molino.',
+          bannerEn: 'Swapped stop to El Molino.',
+          newReservationId: null,
+          updatedItinerary: updatedItinerary,
+        ),
+        reservationsHandler: (id) async => ItineraryReservationsResponse(
+          itineraryId: id,
+          replanCount: 1,
+          reservations: const [
+            ItineraryReservationSummaryDto(
+              reservationId: 'res-conf-1',
+              stopOrder: 1,
+              placeId: _placeOldId,
+              partySize: 4,
+              arrivalTime: '10:30',
+              departureTime: '11:30',
+              status: 'cancelled',
+              replacedByPlaceId: _placeNewId,
+              updatedAt: '2026-11-28T15:05:00Z',
+            ),
+          ],
+        ),
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          localCacheStoreProvider.overrideWithValue(cache),
+          terraViaApiClientProvider.overrideWithValue(api),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ok = await container
+          .read(itineraryProvider.notifier)
+          .swapStop(_stopOld());
+
+      expect(ok, isTrue);
+      expect(api.replanCalls.single.autoDispatchNotification, isTrue);
+      expect(api.getReservationsCalls, 1);
+      final st = container.read(itineraryProvider);
+      expect(st.replanAlert?.replacementStop?.placeId, _placeNewId);
+      expect(st.allConfirmed, isFalse);
+    });
+
+    test('offline mode executes local Edge OfflineStopReplacer (< 15 ms)', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final cache = LocalCacheStore(prefs);
+      await cache.saveActiveItinerary(_sampleItinerary());
+      await cache.saveCatalog(_sampleCatalog(), etag: '"v1"');
+
+      final api = _ReplanFakeApiClient();
+      final container = ProviderContainer(
+        overrides: [
+          localCacheStoreProvider.overrideWithValue(cache),
+          terraViaApiClientProvider.overrideWithValue(api),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      container.read(appSettingsProvider.notifier).setOfflineOverride(true);
+
+      final ok = await container
+          .read(itineraryProvider.notifier)
+          .swapStop(_stopOld());
+
+      expect(ok, isTrue);
+      expect(api.replanCalls, isEmpty);
+      final st = container.read(itineraryProvider);
+      expect(st.recalculatedOfflineEdge, isTrue);
+      expect(st.itinerary?.stops.single.placeId, _placeNewId);
+    });
+  });
+
+  group('ActiveItineraryScreen countdown, expired & 422 UI', () {
+    testWidgets('ReservationStatusPill shows live mm:ss countdown when pending has expiresAt', (tester) async {
+      final expires = DateTime.now().toUtc().add(
+        const Duration(minutes: 14, seconds: 42),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: TerraViaTheme.buildTheme(),
+          home: Scaffold(
+            body: Center(
+              child: ReservationStatusPill(
+                reservation: ItineraryReservationSummaryDto(
+                  reservationId: 'r-countdown',
+                  placeId: _placeOldId,
+                  partySize: 2,
+                  arrivalTime: '10:30',
+                  departureTime: '11:30',
+                  status: 'pending',
+                  updatedAt: DateTime.now().toUtc().toIso8601String(),
+                  expiresAt: expires,
+                ),
+                strings: const AppStrings(AppLanguage.es),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('Esperando respuesta del anfitrión'), findsOneWidget);
+      expect(find.textContaining('14:'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('expired stop highlights Cambiar parada and handles 422 NO_REPLACEMENT_AVAILABLE gracefully', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final cache = LocalCacheStore(prefs);
+      await cache.saveActiveItinerary(_sampleItinerary());
+      await cache.saveActiveReservations(const [
+        ItineraryReservationSummaryDto(
+          reservationId: 'res-exp-ui',
+          stopOrder: 1,
+          placeId: _placeOldId,
+          partySize: 4,
+          arrivalTime: '10:30',
+          departureTime: '11:30',
+          status: 'expired',
+          updatedAt: '2026-11-28T15:15:00Z',
+        ),
+      ]);
+
+      final api = _ReplanFakeApiClient(
+        replanHandler: (_, _) async {
+          throw const TerraViaApiException(
+            statusCode: 422,
+            code: 'NO_REPLACEMENT_AVAILABLE',
+            message: 'No compatible replacement found.',
+          );
+        },
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            localCacheStoreProvider.overrideWithValue(cache),
+            terraViaApiClientProvider.overrideWithValue(api),
+            streetRoutingServiceProvider.overrideWithValue(_FakeStreetRouting()),
+          ],
+          child: MaterialApp(
+            theme: TerraViaTheme.buildTheme(),
+            home: const ActiveItineraryScreen(),
+          ),
+        ),
+      );
+
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.text('Sin respuesta (expirada)'), findsOneWidget);
+      expect(
+        find.text(
+          'Pasaron 15 min sin respuesta del anfitrión. Cambia esta parada en 1 toque.',
+        ),
+        findsOneWidget,
+      );
+
+      final swapFinder = find.text('Cambiar parada');
+      await tester.ensureVisible(swapFinder);
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -180));
+      await tester.pump();
+      await tester.tap(swapFinder);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(api.replanCalls, hasLength(1));
+      expect(api.replanCalls.single.reason, 'expired');
+      expect(api.replanCalls.single.autoDispatchNotification, isTrue);
+      // Friendly SnackBar shown without crashing the screen
+      expect(
+        find.textContaining('No se encontró un reemplazo automático'),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  });
+}

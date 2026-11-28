@@ -580,7 +580,7 @@ class ReplanStopRequest {
 
   Map<String, dynamic> toJson() => {
         'rejectedPlaceId': rejectedPlaceId,
-        if (subgroupLabel != null) 'subgroupLabel': subgroupLabel,
+        'subgroupLabel': subgroupLabel,
         if (reason != null) 'reason': reason,
         'autoDispatchNotification': autoDispatchNotification,
       };

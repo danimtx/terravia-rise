@@ -286,11 +286,21 @@ final class AppStrings {
       pick('Subgrupo $label ($pax pers.)', 'Subgroup $label ($pax pax)');
   String fullGroupBadge(int pax) => pick('Grupo Completo Reunido ($pax pers.)', 'Full Group Reunited ($pax pax)');
 
-  String get statusPending => pick('Esperando confirmación del anfitrión...', 'Waiting for host confirmation...');
+  String get statusPending => pick('Esperando respuesta del anfitrión', 'Waiting for host response');
   String get statusConfirmed => pick('Confirmado por el anfitrión', 'Confirmed by host');
   String get statusRejected => pick('Sin cupo — Reorganizado', 'No availability — Reorganized');
   String get statusRejectedManual => pick('Sin cupo — Cambia esta parada', 'No availability — Swap this stop');
+  String get statusExpired => pick('Sin respuesta (expirada)', 'No response (expired)');
+  String get statusCancelled => pick('Parada reemplazada', 'Stop replaced');
   String get statusUnbooked => pick('Listo para confirmar', 'Ready to confirm');
+  String get stopSyncedAfterReplan => pick(
+        'El recorrido ya se actualizó automáticamente con la última parada.',
+        'The itinerary was automatically synced with the latest stop.',
+      );
+  String get expiredActionHint => pick(
+        'Pasaron 15 min sin respuesta del anfitrión. Cambia esta parada en 1 toque.',
+        '15 min passed with no host reply. Swap this stop in 1 tap.',
+      );
 
   String get replanBannerTitle => pick('Contingencia resuelta automáticamente', 'Contingency resolved automatically');
   String get notifyNewHostCta => pick('Enviar aviso al nuevo establecimiento', 'Notify new establishment');
