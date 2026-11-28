@@ -36,6 +36,7 @@ public static class DependencyInjection
         SqlMapper.AddTypeHandler(new VectorTypeHandler());
         SqlMapper.AddTypeHandler(new SafeDateOnlyTypeHandler());
         SqlMapper.AddTypeHandler(new SafeTimeOnlyTypeHandler());
+        SqlMapper.AddTypeHandler(new SafeDateTimeOffsetTypeHandler());
 
         var connectionString = configuration.GetConnectionString("Postgres");
         if (!string.IsNullOrWhiteSpace(connectionString) && !connectionString.Contains("<password>", StringComparison.OrdinalIgnoreCase))

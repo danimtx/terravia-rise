@@ -37,3 +37,20 @@ public sealed class SafeTimeOnlyTypeHandler : SqlMapper.TypeHandler<TimeOnly>
         _ => throw new InvalidCastException($"Cannot convert {value.GetType()} to TimeOnly.")
     };
 }
+
+public sealed class SafeDateTimeOffsetTypeHandler : SqlMapper.TypeHandler<DateTimeOffset>
+{
+    public override void SetValue(IDbDataParameter parameter, DateTimeOffset value)
+    {
+        parameter.DbType = DbType.DateTimeOffset;
+        parameter.Value = value.UtcDateTime;
+    }
+
+    public override DateTimeOffset Parse(object value) => value switch
+    {
+        DateTimeOffset dto => dto,
+        DateTime dt => new DateTimeOffset(dt.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(dt, DateTimeKind.Utc) : dt.ToUniversalTime()),
+        string s when DateTimeOffset.TryParse(s, out var dto) => dto,
+        _ => throw new InvalidCastException($"Cannot convert {value.GetType()} to DateTimeOffset.")
+    };
+}

@@ -105,6 +105,7 @@ public sealed class CreateReservationUseCase : IReservationService
     private readonly IReservationRepository _reservationRepository;
     private readonly INotificationProvider _notificationProvider;
     private readonly IClock _clock;
+    private readonly ILogger<CreateReservationUseCase>? _logger;
     private readonly int _timeoutMinutes;
 
     public CreateReservationUseCase(
@@ -112,12 +113,14 @@ public sealed class CreateReservationUseCase : IReservationService
         IReservationRepository reservationRepository,
         INotificationProvider notificationProvider,
         IClock clock,
-        IOptions<TelegramOptions>? telegramOptions = null)
+        IOptions<TelegramOptions>? telegramOptions = null,
+        ILogger<CreateReservationUseCase>? logger = null)
     {
         _catalogRepository = catalogRepository;
         _reservationRepository = reservationRepository;
         _notificationProvider = notificationProvider;
         _clock = clock;
+        _logger = logger;
         _timeoutMinutes = Math.Max(1, telegramOptions?.Value.PendingReservationTimeoutMinutes ?? 15);
     }
 
@@ -199,8 +202,9 @@ public sealed class CreateReservationUseCase : IReservationService
             if (msgId.HasValue)
                 await _reservationRepository.UpdateTelegramMessageIdAsync(created.Id, msgId.Value, ct);
         }
-        catch
+        catch (Exception ex)
         {
+            _logger?.LogWarning(ex, "Telegram dispatch failed for single reservation {ReservationId} at place {PlaceId}.", created.Id, place.Id);
             // Keep pending reservation even if Telegram send fails transiently
         }
 

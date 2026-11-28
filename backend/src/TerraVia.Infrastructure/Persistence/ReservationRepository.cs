@@ -30,8 +30,9 @@ public sealed class ReservationRepository : IReservationRepository
             LIMIT 1;
             """;
 
-        return await conn.QuerySingleOrDefaultAsync<Reservation>(
+        var row = await conn.QuerySingleOrDefaultAsync<ReservationRow>(
             new CommandDefinition(sql, new { Id = reservationId }, cancellationToken: ct));
+        return row is null ? null : MapReservation(row);
     }
 
     public async Task<IReadOnlyList<Reservation>> GetByItineraryAsync(Guid itineraryId, CancellationToken ct = default)
@@ -49,9 +50,9 @@ public sealed class ReservationRepository : IReservationRepository
             ORDER BY stop_order ASC NULLS LAST, subgroup_label ASC NULLS LAST, created_at ASC;
             """;
 
-        var rows = await conn.QueryAsync<Reservation>(
+        var rows = await conn.QueryAsync<ReservationRow>(
             new CommandDefinition(sql, new { ItineraryId = itineraryId }, cancellationToken: ct));
-        return rows.ToList();
+        return rows.Select(MapReservation).ToList();
     }
 
     public async Task<(Reservation Created, int OccupiedAfter)> CreateSingleTransactionalAsync(
@@ -115,7 +116,7 @@ public sealed class ReservationRepository : IReservationRepository
               producer_responded_at, created_at, updated_at;
             """;
 
-        var created = await conn.QuerySingleAsync<Reservation>(new CommandDefinition(
+        var createdRow = await conn.QuerySingleAsync<ReservationRow>(new CommandDefinition(
             insertSql,
             new
             {
@@ -138,7 +139,7 @@ public sealed class ReservationRepository : IReservationRepository
             cancellationToken: ct));
 
         await tx.CommitAsync(ct);
-        return (created, occupied + partySize);
+        return (MapReservation(createdRow), occupied + partySize);
     }
 
     public async Task<BatchInsertResult> CreateBatchTransactionalAsync(
@@ -174,8 +175,10 @@ public sealed class ReservationRepository : IReservationRepository
               AND status IN ('pending', 'confirmed');
             """;
 
-        var existingActive = (await conn.QueryAsync<Reservation>(
-            new CommandDefinition(existingSql, new { ItineraryId = itineraryId }, tx, cancellationToken: ct))).ToList();
+        var existingActive = (await conn.QueryAsync<ReservationRow>(
+            new CommandDefinition(existingSql, new { ItineraryId = itineraryId }, tx, cancellationToken: ct)))
+            .Select(MapReservation)
+            .ToList();
 
         var existingKeys = existingActive
             .Select(r => (r.PlaceId, r.StopOrder ?? 0))
@@ -221,7 +224,7 @@ public sealed class ReservationRepository : IReservationRepository
                   producer_responded_at, created_at, updated_at;
                 """;
 
-            var row = await conn.QuerySingleAsync<Reservation>(new CommandDefinition(
+            var row = await conn.QuerySingleAsync<ReservationRow>(new CommandDefinition(
                 insertSql,
                 new
                 {
@@ -243,7 +246,7 @@ public sealed class ReservationRepository : IReservationRepository
                 tx,
                 cancellationToken: ct));
 
-            created.Add(row);
+            created.Add(MapReservation(row));
         }
 
         await tx.CommitAsync(ct);
@@ -314,11 +317,11 @@ public sealed class ReservationRepository : IReservationRepository
               r.party_size,
               r.subgroup_label;
             """;
-        var rows = await conn.QueryAsync<ExpiredOrCancelledReservationInfo>(new CommandDefinition(
+        var rows = await conn.QueryAsync<ExpiredOrCancelledReservationRow>(new CommandDefinition(
             sql,
             new { CutoffInterval = maxAge },
             cancellationToken: ct));
-        return rows.ToList();
+        return rows.Select(MapExpiredOrCancelled).ToList();
     }
 
     public async Task<IReadOnlyList<ExpiredOrCancelledReservationInfo>> CancelActiveItineraryStopReservationsAsync(
@@ -351,7 +354,7 @@ public sealed class ReservationRepository : IReservationRepository
               r.party_size,
               r.subgroup_label;
             """;
-        var rows = await conn.QueryAsync<ExpiredOrCancelledReservationInfo>(new CommandDefinition(
+        var rows = await conn.QueryAsync<ExpiredOrCancelledReservationRow>(new CommandDefinition(
             sql,
             new
             {
@@ -361,7 +364,7 @@ public sealed class ReservationRepository : IReservationRepository
                 ReplacedByPlaceId = replacedByPlaceId
             },
             cancellationToken: ct));
-        return rows.ToList();
+        return rows.Select(MapExpiredOrCancelled).ToList();
     }
 
     public async Task<(double NewRatingAvg, int NewRatingCount)> InsertPlaceRatingAsync(
@@ -438,5 +441,84 @@ public sealed class ReservationRepository : IReservationRepository
         var cap = await conn.ExecuteScalarAsync<int?>(
             new CommandDefinition(sql, new { PlaceId = placeId, VisitDate = visitDate }, tx, cancellationToken: ct));
         return cap ?? baseMaxCapacity;
+    }
+
+    private static Reservation MapReservation(ReservationRow r) => new(
+        r.Id,
+        r.ItineraryId,
+        r.StopOrder,
+        r.PlaceId,
+        r.ClientSessionId,
+        r.AuthUserId,
+        r.VisitDate,
+        r.ArrivalTime,
+        r.DepartureTime,
+        r.PartySize,
+        r.SubgroupLabel,
+        r.GroupType,
+        r.OriginRegion,
+        r.TouristLanguage,
+        r.Note,
+        r.Status,
+        r.ReplacedByPlaceId,
+        r.IsSeedHistory,
+        r.TelegramMessageId,
+        r.ProducerRespondedAt.HasValue ? ToUtcOffset(r.ProducerRespondedAt.Value) : null,
+        ToUtcOffset(r.CreatedAt),
+        ToUtcOffset(r.UpdatedAt));
+
+    private static ExpiredOrCancelledReservationInfo MapExpiredOrCancelled(ExpiredOrCancelledReservationRow r) => new(
+        r.ReservationId,
+        r.PlaceId,
+        r.PlaceNameEs,
+        r.ProducerTelegramChatId,
+        r.TelegramMessageId,
+        r.VisitDate,
+        r.ArrivalTime,
+        r.DepartureTime,
+        r.PartySize,
+        r.SubgroupLabel);
+
+    private static DateTimeOffset ToUtcOffset(DateTime dt) =>
+        new(dt.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(dt, DateTimeKind.Utc) : dt.ToUniversalTime());
+
+    private sealed class ReservationRow
+    {
+        public Guid Id { get; set; }
+        public Guid? ItineraryId { get; set; }
+        public int? StopOrder { get; set; }
+        public Guid PlaceId { get; set; }
+        public Guid ClientSessionId { get; set; }
+        public Guid? AuthUserId { get; set; }
+        public DateOnly VisitDate { get; set; }
+        public TimeOnly ArrivalTime { get; set; }
+        public TimeOnly DepartureTime { get; set; }
+        public int PartySize { get; set; }
+        public string? SubgroupLabel { get; set; }
+        public string GroupType { get; set; } = "independent";
+        public string OriginRegion { get; set; } = "tarija";
+        public string TouristLanguage { get; set; } = "es";
+        public string? Note { get; set; }
+        public string Status { get; set; } = "pending";
+        public Guid? ReplacedByPlaceId { get; set; }
+        public bool IsSeedHistory { get; set; }
+        public long? TelegramMessageId { get; set; }
+        public DateTime? ProducerRespondedAt { get; set; }
+        public DateTime CreatedAt { get; set; }
+        public DateTime UpdatedAt { get; set; }
+    }
+
+    private sealed class ExpiredOrCancelledReservationRow
+    {
+        public Guid ReservationId { get; set; }
+        public Guid PlaceId { get; set; }
+        public string PlaceNameEs { get; set; } = string.Empty;
+        public long? ProducerTelegramChatId { get; set; }
+        public long? TelegramMessageId { get; set; }
+        public DateOnly VisitDate { get; set; }
+        public TimeOnly ArrivalTime { get; set; }
+        public TimeOnly DepartureTime { get; set; }
+        public int PartySize { get; set; }
+        public string? SubgroupLabel { get; set; }
     }
 }
